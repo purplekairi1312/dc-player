@@ -1,0 +1,340 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later; Copyright (C) 2026 purplekairi1312 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dc-player: the Dreamcast CD player for your web page</title>
+<meta name="description" content="The Dreamcast BIOS CD player, rebuilt from the console's own graphics, for playing your music on a web page.">
+<link rel="stylesheet" href="dc-player.css">
+<style>
+  :root { --sky: #afd3d6; --blue: #4161bf; --ink: #e8eef8; --dim: #a9b8dc; --panel: #18214a; --line: #34458c; --code: #0d1330; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: #121a3d; color: var(--ink); font: 16px/1.55 system-ui, sans-serif; }
+  a { color: var(--sky); }
+  code, pre, kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  code { background: var(--code); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: .88em; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 0 18px; }
+
+  /* top bar */
+  .top { position: sticky; top: 0; z-index: 5; background: rgba(18, 26, 61, .92); backdrop-filter: blur(6px); border-bottom: 1px solid var(--line); }
+  .top .wrap { display: flex; align-items: center; gap: 18px; height: 52px; }
+  .top .name { font-weight: 700; color: var(--ink); text-decoration: none; }
+  .top nav { display: flex; gap: 14px; flex-wrap: wrap; font-size: .92rem; }
+  .top nav a { color: var(--dim); text-decoration: none; }
+  .top nav a:hover { color: var(--ink); }
+  .top .ext { margin-left: auto; }
+
+  /* hero */
+  .hero { background: linear-gradient(#afd3d6 0%, #7595c7 55%, #4161bf 100%); color: #0f1a44; padding: 44px 0 36px; }
+  .hero h1 { font-size: 2.4rem; margin: 0 0 6px; letter-spacing: .01em; }
+  .hero p { font-size: 1.12rem; max-width: 720px; margin: 0 0 18px; color: #16224f; }
+  .buttons { display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 9px 16px; border-radius: 999px; font: 600 .95rem system-ui, sans-serif; text-decoration: none; cursor: pointer; border: 0; }
+  .btn.main { background: linear-gradient(#7fe0a8, #2f9e6a); color: #fff; text-shadow: 0 1px 0 #1c6a45; }
+  .btn.alt { background: rgba(255, 255, 255, .55); color: #16224f; }
+  .btn:hover { filter: brightness(1.08); }
+
+  section { padding: 34px 0 6px; }
+  h2 { font-size: 1.35rem; margin: 0 0 12px; }
+  h3 { font-size: 1.02rem; margin: 20px 0 8px; color: var(--sky); }
+  p { margin: 0 0 12px; }
+  .dim { color: var(--dim); }
+  ul.features { padding-left: 20px; margin: 0 0 12px; }
+  ul.features li { margin: 3px 0; }
+
+  /* demo */
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 22px; align-items: start; }
+  @media (max-width: 840px) { .grid { grid-template-columns: 1fr; } .top nav { display: none; } }
+  #wrap { margin: 0 auto; }
+  #player { border: 2px solid var(--blue); background: var(--blue); box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+  #wrap.drop #player { outline: 3px dashed var(--sky); outline-offset: 3px; }
+  #player .dcp-title { color: #fff; padding: 4px 8px 6px; background: var(--blue); text-shadow: 1px 1px 0 #2c4590; }
+  .note { color: var(--dim); font-size: .9rem; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  .panel h3 { margin-top: 0; }
+  .panel label { display: block; margin: 9px 0 3px; color: var(--dim); font-size: .92rem; }
+  .panel select, .panel input[type=range] { width: 100%; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row input[type=checkbox] { margin: 0; }
+  .file { display: inline-block; background: var(--blue); color: #fff; border-radius: 6px; padding: 7px 12px; font-size: .92rem; cursor: pointer; }
+  .file:hover { background: #5577d8; }
+  .file input { display: none; }
+  button { font: inherit; }
+
+  /* code and tables */
+  pre, textarea { width: 100%; background: var(--code); color: #cfe0ff; border: 1px solid var(--line); border-radius: 8px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 12px 14px; overflow: auto; margin: 0 0 12px; }
+  textarea { height: 230px; resize: vertical; }
+  table { width: 100%; border-collapse: collapse; margin: 0 0 14px; font-size: .94rem; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--sky); font-weight: 600; }
+  kbd { background: var(--code); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: .85em; }
+
+  footer { margin-top: 40px; padding: 22px 0 34px; border-top: 1px solid var(--line); color: var(--dim); font-size: .9rem; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="name" href="#">dc-player</a>
+    <nav>
+      <a href="#demo">Demo</a>
+      <a href="#install">Install</a>
+      <a href="#usage">Usage</a>
+      <a href="#options">Options</a>
+      <a href="#graphics">The graphics</a>
+    </nav>
+    <nav class="ext">
+      <a href="https://github.com/purplekairi1312/dc-player">GitHub</a>
+      <a href="https://git.sr.ht/~purplekairi1312/dc-player">sourcehut</a>
+    </nav>
+  </div>
+</header>
+
+<div class="hero">
+  <div class="wrap">
+    <h1>dc-player</h1>
+    <p>The Dreamcast's CD player as a web page player, made from the console's own graphics. It's for preservation, and you can also use it to play your own music on your site.</p>
+    <div class="buttons">
+      <button class="btn main" id="download" type="button">Download (zip)</button>
+      <a class="btn alt" href="https://github.com/purplekairi1312/dc-player">GitHub</a>
+      <a class="btn alt" href="https://git.sr.ht/~purplekairi1312/dc-player">sourcehut</a>
+    </div>
+  </div>
+</div>
+
+<main class="wrap">
+  <section id="demo">
+    <h2>Demo</h2>
+    <div class="grid">
+      <div>
+        <div id="wrap"><div id="player"></div></div>
+        <p class="note" style="margin-top:8px">Click the buttons, or click the player and use <kbd>←</kbd> <kbd>→</kbd> and <kbd>Enter</kbd> like on the console.</p>
+      </div>
+
+      <div class="panel">
+        <h3>Try it</h3>
+        <label for="size">Width: <span id="size-val">640</span> px</label>
+        <input id="size" type="range" min="240" max="960" step="10" value="640">
+        <label class="row"><input id="title" type="checkbox" checked> the track name under it</label>
+        <label>Extras (not on the console)</label>
+        <select id="disc" aria-label="what the disc shows">
+          <option value="label">disc: the Dreamcast label</option>
+          <option value="cover">disc: your cover art</option>
+        </select>
+        <label class="row"><input id="seek" type="checkbox" checked> a time bar</label>
+        <label class="row"><input id="list" type="checkbox" checked> BACK opens the track list</label>
+        <label class="row"><input id="replit" type="checkbox" checked> repeat stays lit while on</label>
+        <label class="row"><input id="still" type="checkbox"> no motion</label>
+        <label>Play your own music in it</label>
+        <span class="file">choose audio files (and a cover)<input id="files" type="file" accept="audio/*,image/*" multiple></span>
+        <p class="note" style="margin-top:6px">Or drop them on the player. Nothing is uploaded: they stay on your computer. A picture with the same name as a track becomes its cover; a single picture becomes everyone's.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <h2>Features</h2>
+    <ul class="features">
+      <li>Graphics cut from the Dreamcast BIOS: background, buttons, digits, disc label, hub</li>
+      <li>The disc moves as on the console: it stands and turns when stopped, and lies flat and spins while playing (speeds measured on the console)</li>
+      <li>The buttons too: their glassy shimmer and the lit one's breathing are loops recorded from the console, and a pressed button pops as it does there</li>
+      <li>Prev, stop, play/pause, next and repeat (off, one track, all), with the console's repeat indicator</li>
+      <li>Arrow keys and Enter work like the controller's d-pad and A button</li>
+      <li>One JavaScript file and one CSS file, no dependencies or build step</li>
+    </ul>
+    <h3>Extras</h3>
+    <p>Off by default, since the console doesn't have them:</p>
+    <ul class="features">
+      <li>Your cover art on the disc instead of the Dreamcast label</li>
+      <li>A time bar under the buttons</li>
+      <li>A track list, opened with BACK</li>
+      <li>The repeat button staying lit while repeat is on</li>
+    </ul>
+    <p class="dim">The time bar and track list use the Settings screen's rows and the BIOS's own font.</p>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <p>Copy <code>dc-player.js</code> and <code>dc-player.css</code> into your site, or use <strong>Download (zip)</strong> above: it has both, the extractor, and an example page with the settings you picked here. Then make the graphics into <code>assets/</code> (see <a href="#graphics">The graphics</a>).</p>
+  </section>
+
+  <section id="usage">
+    <h2>Usage</h2>
+    <p>This follows the settings you picked in the demo:</p>
+    <textarea id="code" readonly spellcheck="false"></textarea>
+    <p class="dim">The player fills the width of its element and keeps the console's 4:3 screen. <code>cover</code> only shows on the disc with <code>disc: "cover"</code>.</p>
+  </section>
+
+  <section id="options">
+    <h2>Options</h2>
+    <table>
+      <tr><th>Option</th><th>Default</th><th>What it does</th></tr>
+      <tr><td><code>tracks</code></td><td><code>[]</code></td><td>The tracks: <code>{ title, src, cover }</code>; <code>cover</code> is optional</td></tr>
+      <tr><td><code>assets</code></td><td><code>"dc-player/assets/"</code></td><td>Where the graphics are</td></tr>
+      <tr><td><code>disc</code></td><td><code>"label"</code></td><td>Extra: <code>"cover"</code> shows the track's cover on the disc when it has one</td></tr>
+      <tr><td><code>showTitle</code></td><td><code>true</code></td><td>The track name under the screen</td></tr>
+      <tr><td><code>seek</code></td><td><code>false</code></td><td>Extra: the time bar</td></tr>
+      <tr><td><code>trackList</code></td><td><code>false</code></td><td>Extra: BACK opens the track list</td></tr>
+      <tr><td><code>repeatLit</code></td><td><code>false</code></td><td>Extra: the repeat button stays lit while repeat is on (on the console only the indicator shows it)</td></tr>
+      <tr><td><code>onBack</code></td><td><code>null</code></td><td>Something else for BACK to do (on the console it goes back to the main menu)</td></tr>
+      <tr><td><code>onChange</code></td><td><code>null</code></td><td>Called with <code>(index, track)</code> when the track changes</td></tr>
+      <tr><td><code>version</code></td><td><code>""</code></td><td>Added to the graphics' addresses, so a new set loads fresh</td></tr>
+    </table>
+
+    <h3>API</h3>
+    <table>
+      <tr><th>Call</th><th>What it does</th></tr>
+      <tr><td><code>player.load(n)</code></td><td>Load track <code>n</code> (from 0)</td></tr>
+      <tr><td><code>player.play()</code>, <code>pause()</code>, <code>stop()</code></td><td>As the buttons</td></tr>
+      <tr><td><code>player.setTracks([...])</code></td><td>Change the list; the numbers follow</td></tr>
+      <tr><td><code>player.setOptions({...})</code></td><td>Change options while it runs</td></tr>
+      <tr><td><code>player.audio</code></td><td>The plain audio element, for anything else</td></tr>
+    </table>
+
+    <h3>Keyboard</h3>
+    <table>
+      <tr><th>Key</th><th>What it does</th></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Move the cursor between the buttons</td></tr>
+      <tr><td><kbd>Enter</kbd> <kbd>Space</kbd></td><td>Press the button under the cursor</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>BACK (opens or closes the track list)</td></tr>
+      <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Move through the track list</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd> on the time bar</td><td>Back or forward 5 seconds</td></tr>
+    </table>
+  </section>
+
+  <section id="graphics">
+    <h2>The graphics</h2>
+    <p>They come from the Dreamcast BIOS itself, running in the Flycast emulator: the textures it loads, the parts it draws in 3D cut from its frames, and the ROM font inside it. They are © SEGA, so they aren't included: the extractor makes them on your computer from a BIOS dumped from your own console.</p>
+    <pre>python3 extract/extract.py --bios ~/bios --flycast ~/Applications/flycast.AppImage</pre>
+    <p class="dim">GNU/Linux with Xvfb, ffmpeg, ImageMagick, Python 3 and xdotool (or python-xlib). A few minutes, and never a sound.</p>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Code: GPL-3.0-or-later, © 2026 purplekairi1312. The console's graphics and startup sound: © SEGA, not covered by the code's licence; the extractor makes them from a BIOS dumped from your own console.</p>
+    <p>dc-player is a fan preservation project, not affiliated with or endorsed by SEGA. SEGA and Dreamcast are trademarks of SEGA Corporation.</p>
+    <p>By purplekairi1312 · <a href="https://github.com/purplekairi1312/dc-player">GitHub</a> · <a href="https://git.sr.ht/~purplekairi1312/dc-player">sourcehut</a></p>
+  </div>
+</footer>
+
+<script src="dc-player.js"></script>
+<script>
+(function () {
+  "use strict";
+  // Whether the download zip carries the graphics too (only where you may share them).
+  var INCLUDE_ASSETS = false;
+  var ASSETS = ["bg.png", "bg-list.png", "cloud.png", "hub.png", "label.png", "rainbow.png", "digit-colon.png", "font.png",
+                "field.png", "field-lit.png", "repeat-one.png", "repeat-all.png"]
+    .concat(["back", "prev", "stop", "play", "next", "repeat"].map(function (n) { return "lit-" + n + ".webp"; }))
+    .concat(["prev", "stop", "play", "next", "repeat"].map(function (n) { return "pill-" + n + ".webp"; }))
+    .concat([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(function (n) { return "digit-" + n + ".png"; }))
+    .concat(["back", "prev", "stop", "play", "next", "repeat"].map(function (n) { return "lit-" + n + ".png"; }));
+
+  var sample = [
+    { title: "your first track", src: "" },
+    { title: "your second track", src: "" }
+  ];
+  var player = DCPlayer.mount(document.getElementById("player"), { assets: "assets/", tracks: [] });
+  // with no music chosen yet, show the player stopped with two empty tracks
+  player.setTracks(sample.map(function (t) { return { title: t.title, src: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=" }; }));
+
+  var $ = function (id) { return document.getElementById(id); };
+  function settings() {
+    return { disc: $("disc").value, showTitle: $("title").checked, width: +$("size").value, still: $("still").checked,
+             seek: $("seek").checked, trackList: $("list").checked, repeatLit: $("replit").checked };
+  }
+  function exampleHtml(s, forZip) {
+    return [
+      forZip ? '<!doctype html>\n<meta charset="utf-8">\n<title>my music</title>' : '<!-- in <head> -->',
+      '<link rel="stylesheet" href="dc-player/dc-player.css">',
+      '',
+      forZip ? '' : '<!-- where the player goes -->',
+      '<div id="player" style="max-width: ' + s.width + 'px"></div>',
+      '',
+      '<script src="dc-player/dc-player.js"><\/script>',
+      '<script>',
+      '  const player = DCPlayer.mount(document.getElementById("player"), {',
+      '    assets: "dc-player/assets/",',
+      '    disc: "' + s.disc + '",',
+      '    showTitle: ' + s.showTitle + ','
+    ].concat(s.seek ? ['    seek: true,'] : [], s.trackList ? ['    trackList: true,'] : [], s.repeatLit ? ['    repeatLit: true,'] : [], [
+      '    tracks: [',
+      '      { title: "first track", src: "music/first.mp3", cover: "music/first.jpg" },',
+      '      { title: "second track", src: "music/second.mp3" }',
+      '    ]',
+      '  });' + (s.still ? '\n  player.root.classList.add("still");' : ''),
+      '<\/script>'
+    ]).join("\n");
+  }
+  function apply() {
+    var s = settings();
+    $("size-val").textContent = s.width;
+    $("wrap").style.maxWidth = s.width + "px";
+    player.root.classList.toggle("still", s.still);
+    player.setOptions({ disc: s.disc, showTitle: s.showTitle, seek: s.seek, trackList: s.trackList, repeatLit: s.repeatLit });
+    $("code").value = exampleHtml(s, false);
+  }
+  ["disc", "size", "title", "still", "seek", "list", "replit"].forEach(function (id) { $(id).addEventListener("input", apply); });
+  apply();
+
+  function useFiles(list) {
+    var files = Array.prototype.slice.call(list);
+    var images = files.filter(function (f) { return /^image\//.test(f.type); });
+    var base = function (n) { return n.replace(/\.[^.]+$/, "").toLowerCase(); };
+    var tracks = files.filter(function (f) { return /^audio\//.test(f.type); }).sort(function (a, b) { return a.name.localeCompare(b.name); })
+      .map(function (f) {
+        var own = images.filter(function (i) { return base(i.name) === base(f.name); })[0] || (images.length === 1 ? images[0] : null);
+        return { title: base(f.name).replace(/^\d+[\s._-]*/, ""), src: URL.createObjectURL(f), cover: own ? URL.createObjectURL(own) : "" };
+      });
+    if (tracks.length) { player.stop(); player.setTracks(tracks); player.load(0); }
+  }
+  $("files").addEventListener("change", function (e) { useFiles(e.target.files); });
+  var wrap = $("wrap");
+  ["dragenter", "dragover"].forEach(function (t) { wrap.addEventListener(t, function (e) { e.preventDefault(); wrap.classList.add("drop"); }); });
+  ["dragleave", "drop"].forEach(function (t) { wrap.addEventListener(t, function () { wrap.classList.remove("drop"); }); });
+  wrap.addEventListener("drop", function (e) { e.preventDefault(); useFiles(e.dataTransfer.files); });
+
+  // ---- the zip: plain "stored" entries, made here in the page ----
+  var CRC = (function () { var t = []; for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(b) { var c = 0xffffffff; for (var i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+  function zip(entries) {
+    var parts = [], central = [], offset = 0, enc = new TextEncoder();
+    entries.forEach(function (e) {
+      var name = enc.encode(e.name), data = e.data, crc = crc32(data);
+      var h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true);
+      h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, name.length, true);
+      parts.push(new Uint8Array(h.buffer), name, data);
+      var c = new DataView(new ArrayBuffer(46));
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
+      c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, name.length, true);
+      c.setUint32(42, offset, true);
+      central.push(new Uint8Array(c.buffer), name);
+      offset += 30 + name.length + data.length;
+    });
+    var size = central.reduce(function (n, p) { return n + p.length; }, 0);
+    var end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+    end.setUint32(12, size, true); end.setUint32(16, offset, true);
+    return new Blob(parts.concat(central, [new Uint8Array(end.buffer)]), { type: "application/zip" });
+  }
+  $("download").addEventListener("click", function () {
+    var names = ["dc-player.js", "dc-player.css", "README.md", "LICENSE", "extract/extract.py"].concat(INCLUDE_ASSETS ? ASSETS.map(function (a) { return "assets/" + a; }) : []);
+    Promise.all(names.map(function (n) {
+      return fetch(n).then(function (r) { return r.ok ? r.arrayBuffer() : null; }).then(function (b) { return b && { name: "dc-player/" + n, data: new Uint8Array(b) }; }).catch(function () { return null; });
+    })).then(function (files) {
+      files = files.filter(Boolean);
+      files.push({ name: "example.html", data: new TextEncoder().encode(exampleHtml(settings(), true) + "\n") });
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(zip(files));
+      a.download = "dc-player.zip";
+      document.body.appendChild(a); a.click(); a.remove();
+    });
+  });
+})();
+</script>
+</body>
+</html>
