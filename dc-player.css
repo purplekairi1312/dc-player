@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright (C) 2026 purplekairi1312 */
-/* dc-player: the Dreamcast BIOS CD player, rebuilt from the console's own
-   graphics. Everything sits on the BIOS's 640x480 screen and is scaled as one
-   piece, so every part stays where the console drew it. */
+/* dc-player: the Dreamcast BIOS CD player. Everything sits on the BIOS's
+   640x480 screen and is scaled as one piece. */
 
 .dcp { position: relative; width: 100%; overflow: hidden; user-select: none; }
 .dcp-stage { position: absolute; left: 0; top: 0; width: 640px; height: 480px; transform-origin: 0 0; }
@@ -11,59 +10,20 @@
   /* the page's own picture styles must not reach the player */
   border: 0 !important; margin: 0 !important; padding: 0 !important; box-shadow: none !important;
   max-width: none !important; max-height: none !important; border-radius: 0; filter: none !important; transform: none; cursor: inherit !important; }
-.dcp-bg { left: 0; top: 0; width: 640px; height: 480px; }
 
-/* the digits */
-.dcp-digit { width: 35px; height: 65px; }
+/* the screen: the console's scene, drawn by dc-player.js */
+.dcp .dcp-screen { position: absolute; left: 0; top: 0; width: 640px; height: 480px; display: block; }
+.dcp-note { position: absolute; left: 40px; right: 40px; top: 200px; color: #ccc; font: 16px/1.4 sans-serif; text-align: center; }
 
-/* the buttons: a hit area over each pill; the lit pill shows like the BIOS cursor */
+/* the buttons: a hit area over each pill */
 .dcp .dcp-btn { position: absolute; box-shadow: none !important; outline: none; padding: 0 !important; margin: 0 !important; border: 0 !important; background: none !important; min-width: 0 !important; cursor: pointer; border-radius: 50%; }
 .dcp-btn:focus { outline: none; }
 .dcp-btn:focus-visible { outline: none; }
-.dcp-lit { position: absolute; opacity: 0; }
-.dcp-lit.on { opacity: 1; }
-/* as measured on the console: a pressed pill pops (the recorded loops already breathe) */
-.dcp-lit.on.breathe { animation: dcp-breathe 1.17s ease-in-out infinite; }   /* only without the recorded loops */
-.dcp-lit.on.pop { animation: dcp-pop .133s linear; }
-@keyframes dcp-breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.07, 1.13); } }
-@keyframes dcp-pop {
-  0% { transform: scale(1.52, 1.39); } 25% { transform: scale(1.38, 1.31); }
-  50% { transform: scale(1.24, 1.22); } 75% { transform: scale(1.17, 1.14); } 100% { transform: scale(1, 1); }
-}
 
-/* the disc: 258 px across, centred where the BIOS draws it */
-.dcp-scene { position: absolute; left: 191px; top: 111px; width: 258px; height: 258px; perspective: 900px; }
-.dcp-tilt, .dcp-turn, .dcp-spin, .dcp-face { position: absolute; inset: 0; transform-style: preserve-3d; }
-.dcp-tilt { transition: transform .7s ease-in-out; }
-.dcp-face { backface-visibility: hidden; border-radius: 50%; }
-.dcp .dcp-face img { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
-.dcp-back { transform: rotateY(180deg); }
-.dcp .dcp-cover { border-radius: 50% !important; object-fit: cover; }
-.dcp-ring { position: absolute; inset: 0; box-sizing: border-box; border: 4px solid #7a7c80; border-radius: 50%; }
-.dcp.still .dcp-tilt { transition: none; }
-.dcp.still .dcp-turn, .dcp.still .dcp-spin, .dcp.still .dcp-lit { animation: none !important; }
-.dcp.still .dcp-pill { display: none; }
-.dcp .dcp-face .dcp-hub { left: 93px !important; top: 93px !important; width: 72px !important; height: 72px !important; }
-
-/* stopped: the disc stands up and turns (measured on the BIOS: 9.35 s a turn,
-   label spinning about 123 degrees a second) */
-.dcp.stopped .dcp-turn { animation: dcp-turn 9.35s linear infinite; }
-.dcp.stopped .dcp-spin { animation: dcp-spin 2.93s linear infinite reverse; }
-/* playing: it lies down like a record and spins (281 degrees a second) */
-.dcp.playing .dcp-tilt { transform: rotateX(67.7deg); }
-.dcp.playing .dcp-spin { animation: dcp-spin 1.28s linear infinite; }
-.dcp.paused .dcp-tilt { transform: rotateX(67.7deg); }
-.dcp.paused .dcp-spin { animation: dcp-spin 1.28s linear infinite; animation-play-state: paused; }
-
-@keyframes dcp-turn { from { transform: rotateY(0deg); } to { transform: rotateY(360deg); } }
-@keyframes dcp-spin { from { transform: rotateZ(0deg); } to { transform: rotateZ(360deg); } }
-
-@media (prefers-reduced-motion: reduce) {
-  .dcp .dcp-turn, .dcp .dcp-spin, .dcp .dcp-lit { animation: none !important; }
-  .dcp .dcp-pill { display: none; }
-}
-
-.dcp-title { text-align: center; margin-top: 6px; }
+.dcp-title { text-align: center; margin-top: 6px; line-height: 0; }
+.dcp-title-font { display: inline-block; image-rendering: pixelated; }
+/* the name as text, for screen readers only */
+.dcp-title-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* ---- the extras: on the console's screen, built from its own parts ---- */
 .dcp-text { position: absolute; display: block; image-rendering: pixelated; pointer-events: none; }
@@ -91,4 +51,3 @@
 .dcp-seek-end { right: 8px; top: 1px; }
 .dcp-seek-field:focus { outline: none; }
 .dcp-seek-field:focus-visible { box-shadow: 0 0 0 2px #e8f2ff; border-radius: 4px; }
-.dcp .dcp-list-bg { width: 640px; height: 370px; }

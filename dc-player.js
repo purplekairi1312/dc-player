@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 purplekairi1312
-// dc-player: the Dreamcast BIOS CD player, rebuilt from the console's own
-// graphics, for playing your own audio on a web page.
+// dc-player: the Dreamcast BIOS CD player for web pages. It draws the console's own
+// 3D scene (its models, textures and motion, read from the BIOS) with WebGL, and
+// plays your own audio.
 //
 //   const player = DCPlayer.mount(element, {
 //     tracks: [{ title: "night lamp", src: "night lamp.mp3", cover: "cover.jpg" }],
-//     assets: "dc-player/assets/",   // where the pieces are
-//     disc: "label",                  // "label": the original Dreamcast label (as on the console)
+//     assets: "dc-player/assets/",   // where the scene and its textures are
+//     disc: "label",                  // "label": the Dreamcast label
 //                                     // "cover": the track's cover when it has one
 //     showTitle: true,                // the track name under the screen
-//     version: "",                    // added to the graphics' addresses, so a new set loads fresh
+//     version: "",                    // added to the assets' addresses, so a new set loads fresh
 //
-//   Extras, off by default (the console has neither):
+//   Extras, off by default:
 //     seek: true,                     // a time bar under the screen: see and change the position
 //     trackList: true,                // BACK opens a list of the tracks over the screen
 //     repeatLit: true,                // the repeat button stays lit while repeat is on
+//     crt: "ntsc",                    // the picture as a TV shows it: "ntsc", "ntsc-j" or "pal"
 //     onBack: function () {}          // or: your own thing for BACK to do
 //   });
 //   player.load(2); player.play(); player.pause(); player.stop();
@@ -27,21 +29,601 @@
 (function () {
   "use strict";
 
-  // Where the BIOS draws each piece on its 640x480 screen (measured from the console).
-  const LAYOUT = {
-    digits: { track: [[99, 125], [140, 125]], time: [[430, 125], [464, 125], [507, 125], [541, 125]], colon: [497, 125] },
-    buttons: {
-      back:   [58, 370, 71, 70],
-      prev:   [136, 371, 96, 62],
-      stop:   [228, 382, 94, 51],
-      play:   [316, 370, 96, 62],
-      next:   [406, 370, 96, 62],
-      repeat: [499, 370, 93, 63]
-    },
-    order: ["back", "prev", "stop", "play", "next", "repeat"]
+  // ======================================================================
+  // The scene: the BIOS's CD player screen, drawn the way the Dreamcast's
+  // PowerVR chip draws it. Data (assets/scene.json) comes from the console:
+  // every object's points, its matrix and its motion rule, every polygon with
+  // its colours, texture and settings. Angles are in the BIOS's own unit,
+  // 65536 to a turn, and everything moves per frame at 60 frames a second.
+  // ======================================================================
+  const UNIT = Math.PI * 2 / 65536;
+  const ORDER = ["back", "prev", "stop", "play", "next", "repeat"];
+
+  const VS = `#version 300 es
+in vec3 pos; in vec4 base; in vec4 offs; in vec2 uv;
+out vec4 vbase; out vec4 voffs; out vec2 vuv;
+flat out vec4 fbase; flat out vec4 foffs;     // flat shading: the triangle's last vertex
+void main() {
+  float w = 1.0 / pos.z;                       // pos.z holds 1/w, as on the PowerVR
+  vec2 ndc = vec2(pos.x / 320.0 - 1.0, 1.0 - pos.y / 240.0);
+  vbase = base; voffs = offs; vuv = uv; fbase = base; foffs = offs;
+  float d = log2(1.0 + max(100000.0 * pos.z, -0.999999)) / 34.0;   // nearer wins (GEQUAL)
+  gl_Position = vec4(ndc * w, d * w, w);
+}`;
+  const FS = `#version 300 es
+precision highp float;
+in vec4 vbase; in vec4 voffs; in vec2 vuv;
+flat in vec4 fbase; flat in vec4 foffs;
+uniform sampler2D tex; uniform int textured, shad, useAlpha, ignoreTexA, offset, alphaTest, flatShade;
+out vec4 o;
+void main() {
+  vec4 color = flatShade == 1 ? fbase : vbase, off = flatShade == 1 ? foffs : voffs;
+  if (useAlpha == 0) color.a = 1.0;
+  if (textured == 1) {
+    vec4 t = texture(tex, vuv);
+    if (ignoreTexA == 1) t.a = 1.0;
+    if (shad == 0) color = t;                                   // the PowerVR's four ways to mix
+    else if (shad == 1) { color.rgb *= t.rgb; color.a = t.a; }  // texture and vertex colour
+    else if (shad == 2) color.rgb = mix(color.rgb, t.rgb, t.a);
+    else color *= t;
+    if (offset == 1) color.rgb += off.rgb;
+  }
+  if (alphaTest == 1) { if (color.a <= 0.0) discard; color.a = 1.0; }
+  o = color;
+}`;
+
+  const mul = (A, B) => A.map(r => [0, 1, 2].map(j => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
+  const transpose = A => [0, 1, 2].map(i => [0, 1, 2].map(j => A[j][i]));
+  const rotY = a => [[Math.cos(a), 0, Math.sin(a)], [0, 1, 0], [-Math.sin(a), 0, Math.cos(a)]];
+  const rotX = a => [[1, 0, 0], [0, Math.cos(a), -Math.sin(a)], [0, Math.sin(a), Math.cos(a)]];
+  const rotZ = a => [[Math.cos(a), -Math.sin(a), 0], [Math.sin(a), Math.cos(a), 0], [0, 0, 1]];
+  function axisAngle(ax, a) {
+    const [x, y, z] = ax, c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+    return [[t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+            [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+            [t * x * z - s * y, t * y * z + s * x, t * z * z + c]];
+  }
+  const discMatrix = d => mul(mul(rotY(d.turn * UNIT), rotX(d.tilt * UNIT)), rotZ(d.spin * UNIT));
+  // the console's stop: the disc stands up again in 8 steps (the BIOS moves it twice a frame)
+  const STOP_STEPS = [[0, -768, -1492]].concat(Array(7).fill([0, -1536, -936]), [[-140, -768, 32]]);
+
+  function createScene(canvas, S, texUrl) {
+    const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: false });   // blending reads the screen's alpha, as on the PowerVR
+    if (!gl) return null;
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(prog); gl.useProgram(prog);
+    const vao = gl.createVertexArray();
+    const U = {};
+    for (const n of ["textured", "shad", "useAlpha", "ignoreTexA", "offset", "alphaTest", "flatShade"]) U[n] = gl.getUniformLocation(prog, n);
+    const SRC = [gl.ZERO, gl.ONE, gl.DST_COLOR, gl.ONE_MINUS_DST_COLOR, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.DST_ALPHA, gl.ONE_MINUS_DST_ALPHA];
+    const DST = [gl.ZERO, gl.ONE, gl.SRC_COLOR, gl.ONE_MINUS_SRC_COLOR, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.DST_ALPHA, gl.ONE_MINUS_DST_ALPHA];
+
+    // ---- textures, as the polygon's settings say (clamp, mirror, filter)
+    const texCache = {};
+    let loading = 0;
+    let ids = 0;
+    function texture(hash, tsp, art) {     // art: a canvas to use instead of the BIOS's texture
+      const id = art ? (art.dcpId || (art.dcpId = "art" + (++ids))) : hash;
+      const key = id + ":" + tsp.clampu + tsp.clampv + tsp.flipu + tsp.flipv + tsp.filter;
+      if (texCache[key]) return texCache[key];
+      const t = gl.createTexture(); texCache[key] = t;
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+      const wrap = (c, f) => c ? gl.CLAMP_TO_EDGE : (f ? gl.MIRRORED_REPEAT : gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap(tsp.clampu, tsp.flipu));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap(tsp.clampv, tsp.flipv));
+      const filt = tsp.filter ? gl.LINEAR : gl.NEAREST;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filt); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filt);
+      const upload = im => {
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);          // the textures are stored upside down
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
+      };
+      if (art) { upload(art); return t; }
+      const im = new Image();
+      im.onload = () => { upload(im); loading--; };
+      im.onerror = () => { loading--; };
+      loading++; im.src = texUrl(hash);
+      return t;
+    }
+    let swap = {};          // texture hash -> canvas (the cover on the disc)
+    function setPoly(p, list) {
+      const t = p.tsp, textured = p.pcw.texture && p.tex;
+      gl.uniform1i(U.textured, textured ? 1 : 0);
+      gl.uniform1i(U.shad, t.shad); gl.uniform1i(U.useAlpha, t.usealpha); gl.uniform1i(U.ignoreTexA, t.ignoretexa);
+      gl.uniform1i(U.offset, p.pcw.offset); gl.uniform1i(U.alphaTest, list === "pt" ? 1 : 0);
+      gl.uniform1i(U.flatShade, p.pcw.gouraud === 0 ? 1 : 0);
+      if (textured) gl.bindTexture(gl.TEXTURE_2D, texture(p.tex, t, swap[p.tex]));
+      if (list === "op") gl.disable(gl.BLEND);
+      else { gl.enable(gl.BLEND); gl.blendFunc(SRC[t.src], DST[t.dst]); }
+    }
+    const B = {};
+    function attr(name, data, size, type, norm) {
+      if (!B[name]) B[name] = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, B[name]); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      const l = gl.getAttribLocation(prog, name); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, size, type, norm, 0, 0);
+    }
+
+    // ---- the scene's vertices: each linked to an object's point, or fixed on the screen
+    const D = S.digits, BT = S.buttons;
+    const isButtonObj = o => {
+      const T = o.matrix.slice(0, 3).map(r => r[3]);
+      return Math.abs(T[1] - 14.84) < 0.05 && T[2] > 349 && T[2] < 353 && T[0] > -15;
+    };
+    const T3 = o => o.matrix.slice(0, 3).map(r => r[3]);
+    const isDiscObj = o => !!(o.rule && !o.rule.varies && o.rule.camRate === -280);
+    const isHudObj = o => { const T = T3(o); return T[1] < 0 && T[2] < 346; };
+    const isDigitTri = (p, vs) => {
+      if (p.tex) return false;
+      const xs = vs.map(v => v.s[0]), ys = vs.map(v => v.s[1]);
+      if (Math.min(...ys) < D.rows[0] - 4 || Math.max(...ys) > D.rows[1] + 4) return false;
+      if (Math.max(...xs) - Math.min(...xs) > 45) return false;
+      const cx = (xs[0] + xs[1] + xs[2]) / 3;
+      return Object.values(D.cells).some(([a, b]) => cx >= a && cx < b);
+    };
+    const verts = [], TRI = [], backSpiral = [], backFrame = [];
+    S.polys.forEach((p, pi) => {
+      const base = verts.length;
+      p.v.forEach(v => verts.push(v));
+      p.tris.forEach(([a, b, c]) => {
+        if (isDigitTri(p, [p.v[a], p.v[b], p.v[c]])) return;                               // drawn live
+        if ([a, b, c].some(j => p.v[j].o && isButtonObj(S.objects[p.v[j].o]))) return;   // drawn live
+        // the parts the track list covers: the disc and the TRACK and TIME pills (the sky stays)
+        const hud = [a, b, c].some(j => { const o = p.v[j].o && S.objects[p.v[j].o]; return o && (isDiscObj(o) || isHudObj(o)); });
+        const fl = S.faceLight && !p.pcw.gouraud && S.faceLight[p.tex] && S.faceLight[p.tex][String(p.v[c].c[3])];
+        TRI.push({ poly: pi, a: base + a, b: base + b, c: base + c, hud, light: fl || null });
+      });
+      // BACK's highlight: the spiral (invisible until lit) and the square frame (blinks yellow)
+      if (!p.tex && p.list === "tr" && p.v.every(v => v.s[0] > 60 && v.s[0] < 135 && v.s[1] > 375 && v.s[1] < 445)) {
+        const c = p.v[0].c.join();
+        const to = c === "0,0,0,0" ? backSpiral : c === "51,51,51,192" ? backFrame : null;
+        if (to) p.v.forEach((v, j) => to.push(base + j));
+      }
+    });
+    const NV = verts.length;
+    const POS = new Float32Array(NV * 3), COL = new Uint8Array(NV * 4), SPC = new Uint8Array(NV * 4), UV = new Float32Array(NV * 2);
+    const LINK = verts.map(v => v.o ? [v.o, v.i] : null), ENV = verts.map(v => v.env || 0);
+    verts.forEach((v, i) => { POS.set(v.s, i * 3); COL.set(v.c, i * 4); SPC.set(v.f, i * 4); UV.set(v.uv, i * 2); });
+    for (const key in S.objects) {
+      const o = S.objects[key];
+      o.R = o.matrix.slice(0, 3).map(r => r.slice(0, 3)); o.T = o.matrix.slice(0, 3).map(r => r[3]);
+      if (o.rule && o.rule.ripple) o.base = o.points.map(p => p.slice());
+    }
+    for (const p of S.polys) if (p.pcw.texture && p.tex) texture(p.tex, p.tsp);
+    for (const rec of BT.lit.concat([BT.unlit])) for (const t of rec.tris) if (t.pcw.texture && t.tex) texture(t.tex, t.tsp);
+    for (const k in BT.icons) texture(BT.icons[k].tex, BT.icons[k].tsp);
+    for (const k in S.overlays || {}) for (const t of S.overlays[k]) if (t.pcw.texture && t.tex) texture(t.tex, t.tsp);
+
+    // ---- the disc: its angles, R = RotY(turn) . RotX(tilt) . RotZ(spin)
+    const P = S.playing, TR = P.transition;
+    const DISC = { turn: 0, tilt: 0, spin: 0, mode: "stopped", step: 0, from: null };
+    const parts = Object.values(S.objects).filter(o => o.rule && !o.rule.varies && o.rule.camRate === -280);
+    const ref = parts.find(o => o.t0 === 0) || parts[0];
+    {
+      const R = ref.R;
+      DISC.turn = Math.atan2(R[0][2], R[2][2]) / UNIT; DISC.tilt = -Math.asin(R[1][2]) / UNIT; DISC.spin = Math.atan2(R[1][0], R[1][1]) / UNIT;
+      const b = { turn: DISC.turn, tilt: DISC.tilt, spin: DISC.spin };
+      for (const o of parts) {
+        o.disc = true;
+        o.discInv = transpose(discMatrix({ turn: b.turn - 280 * o.t0, tilt: b.tilt, spin: b.spin + 1000 * o.t0 }));
+      }
+    }
+    function stepDisc() {
+      const d = DISC;
+      if (d.mode === "stopped") { d.turn -= 280; d.spin += 1000; d.tilt = 0; }
+      else if (d.mode === "starting") {
+        const i = ++d.step;
+        d.turn = d.from.turn + TR.turnFraction[i] * d.from.dTurn; d.tilt = TR.tiltFraction[i] * P.tilt; d.spin += TR.spinSteps[i - 1];
+        if (i >= TR.frames) { d.mode = "playing"; d.step = 0; }
+      } else if (d.mode === "stopping") {
+        const s = STOP_STEPS[d.step++];
+        d.turn += s[0]; d.tilt += s[1]; d.spin += s[2];
+        if (d.step >= STOP_STEPS.length) { d.mode = "stopped"; d.step = 0; d.tilt = 0; }
+      } else if (d.mode === "playing" || d.mode === "paused") { d.turn = P.turn; d.tilt = P.tilt; d.spin += P.spinRate; }
+      // paused looks like playing on the console: the disc spins on, only the clock stops
+    }
+    function setMode(want, still) {
+      const d = DISC;
+      if (want === "playing" && (d.mode === "stopped" || d.mode === "stopping")) {
+        if (still) { d.mode = "playing"; d.turn = P.turn; d.tilt = P.tilt; return; }
+        const dt = ((P.turn - d.turn) % 65536 + 65536) % 65536;
+        d.from = { turn: d.turn, dTurn: dt }; d.mode = "starting"; d.step = 0;
+      } else if (want === "playing" && d.mode === "paused") d.mode = "playing";
+      else if (want === "paused" && d.mode === "playing") d.mode = "paused";
+      else if (want === "paused" && (d.mode === "stopped" || d.mode === "stopping")) setMode("playing", still);
+      else if (want === "stopped" && (d.mode === "playing" || d.mode === "starting" || d.mode === "paused")) {
+        if (still) { d.mode = "stopped"; d.tilt = 0; return; }
+        d.turn = P.turn; d.tilt = P.tilt; d.mode = "stopping"; d.step = 0;
+      }
+    }
+
+    // ---- each frame: every object where the BIOS puts it
+    let NOW = 0;
+    function pose() {
+      const Rd = discMatrix(DISC);
+      for (const key in S.objects) {
+        const o = S.objects[key], r = o.rule;
+        if (!r || r.varies) { o.Rt = o.R; continue; }
+        if (o.disc) { o.Rt = mul(mul(Rd, o.discInv), o.R); continue; }
+        const dt = NOW - o.t0;
+        o.Rt = mul(mul(axisAngle(r.camAxis, r.camRate * UNIT * dt), o.R), axisAngle(r.objAxis, r.objRate * UNIT * dt));
+        if (r.ripple) {         // the cloud plane: z = amp * cos(k * r - w * t + phase)
+          const rp = r.ripple;
+          o.points = o.base.map(([x, y]) => [x, y, rp.amp * Math.cos(rp.k * UNIT * Math.hypot(x, y) - rp.w * UNIT * dt + rp.phase)]);
+        }
+      }
+      const f = S.focal;
+      for (let i = 0; i < NV; i++) {
+        const l = LINK[i]; if (!l) continue;
+        const o = S.objects[l[0]], p = o.points[l[1]], R = o.Rt, T = o.T;
+        const X = R[0][0] * p[0] + R[0][1] * p[1] + R[0][2] * p[2] + T[0];
+        const Y = R[1][0] * p[0] + R[1][1] * p[1] + R[1][2] * p[2] + T[1];
+        const Z = R[2][0] * p[0] + R[2][1] * p[1] + R[2][2] * p[2] + T[2];
+        POS[i * 3] = 320 + f * X / Z; POS[i * 3 + 1] = 240 + f * Y / Z; POS[i * 3 + 2] = 1 / Z;
+        if (ENV[i] && o.normals && o.normals[l[1]]) {       // reflections: uv = 0.5 * turned normal + 0.5
+          const n = o.normals[l[1]];
+          UV[i * 2] = 0.5 * (R[0][0] * n[0] + R[0][1] * n[1] + R[0][2] * n[2]) + 0.5;
+          UV[i * 2 + 1] = 0.5 * (R[1][0] * n[0] + R[1][1] * n[1] + R[1][2] * n[2]) + 0.5;
+        }
+      }
+      // the console draws one side of the disc or the other: a part shows while the side
+      // it was recorded on faces the camera (its normal is the axis it spins around)
+      for (const key in S.objects) {
+        const o = S.objects[key], r = o.rule;
+        if (!(r && !r.varies && r.camRate)) { o.side = 0; continue; }
+        const n = r.objAxis, R = o.Rt, T = o.T;
+        const w = [0, 1, 2].map(k => R[k][0] * n[0] + R[k][1] * n[1] + R[k][2] * n[2]);
+        o.side = -(w[0] * T[0] + w[1] * T[1] + w[2] * T[2]) > 0 ? 1 : -1;
+      }
+    }
+    // the rainbow layers, lit per face as the BIOS does: a light along the view, so
+    // d = how much the face turns to the camera; base = ambient + d * diffuse,
+    // highlight = spec * (d * d) ^ power; the colour sits on the triangle's last vertex
+    const camOf = i => { const Z = 1 / POS[i * 3 + 2]; return [(POS[i * 3] - 320) * Z / S.focal, (POS[i * 3 + 1] - 240) * Z / S.focal, Z]; };
+    function lightFaces() {
+      for (const t of TRI) {
+        const L = t.light; if (!L) continue;
+        const A = camOf(t.a), B = camOf(t.b), C = camOf(t.c);
+        const u = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], v = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+        const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        const len = Math.hypot(n[0], n[1], n[2]); if (!len) continue;
+        const d = Math.abs(n[2]) / len;
+        const h = Math.min(1, L.spec * Math.pow(d * d, L.power));
+        for (let k = 0; k < 3; k++) COL[t.c * 4 + k] = Math.round(255 * Math.min(1, L.ambient[k] + d * L.diffuse[k]));
+        for (let k = 0; k < 3; k++) SPC[t.c * 4 + k] = Math.round(255 * h);
+      }
+    }
+    const shown = t => { const s = S.polys[t.poly].sides; for (const k in s) if (S.objects[k] && S.objects[k].side !== s[k]) return false; return true; };
+
+    // draw a list of screen-space triangles {t: {list, tex, tsp, pcw}, v: [[x, y, 1/w] x3], c, f, uv}
+    function drawTris(list) {
+      if (!list.length) return;
+      const n = list.length * 3, pos = new Float32Array(n * 3), col = new Uint8Array(n * 4), spc = new Uint8Array(n * 4), uv = new Float32Array(n * 2);
+      list.forEach((e, k) => { for (let j = 0; j < 3; j++) {
+        const i = k * 3 + j; pos.set(e.v[j], i * 3); col.set(e.c[j], i * 4); spc.set(e.f[j], i * 4); uv.set(e.uv[j], i * 2);
+      } });
+      attr("pos", pos, 3, gl.FLOAT, false); attr("base", col, 4, gl.UNSIGNED_BYTE, true);
+      attr("offs", spc, 4, gl.UNSIGNED_BYTE, true); attr("uv", uv, 2, gl.FLOAT, false);
+      const order = list.map((e, k) => k).filter(k => list[k].t.list !== "tr").concat(list.map((e, k) => k).filter(k => list[k].t.list === "tr"));
+      const key = t => t.key || (t.key = JSON.stringify([t.list, t.tex, t.tsp, t.pcw]));
+      let start = 0;
+      for (let r = 1; r <= order.length; r++) {
+        if (r < order.length && order[r] === order[r - 1] + 1 && key(list[order[r]].t) === key(list[order[start]].t)) continue;
+        const t = list[order[start]].t;
+        gl.depthMask(t.list !== "tr"); setPoly(t, t.list);
+        gl.drawArrays(gl.TRIANGLES, order[start] * 3, (order[r - 1] - order[start] + 1) * 3);
+        start = r;
+      }
+    }
+
+    // ---- the buttons: the console's lit button (one recording per phase of its 30-frame
+    // rocking) and an unlit one, linked to the pill and icon points, drawn at each button's place
+    function buttonTris(st) {
+      const out = [], phase = ((999 + NOW) % 30 + 30) % 30;
+      BT.x.forEach((x, i) => {
+        const name = BT.order[i];
+        const lit = st.cursor === name || (name === "repeat" && st.repeatLit && st.repeat > 0);
+        const rec = lit ? (BT.lit.find(e => e.phase === phase) || BT.lit[0]) : BT.unlit;
+        const k = st.press && st.press.name === name ? NOW - st.press.t - 1 : -1;
+        const pop = k >= 0 && k <= 4 ? 1.64 - 0.156 * k : 1;   // a pressed button grows and shrinks back
+        const C = rec.pose.pill.map(r => r[3]);
+        const dx = x - (lit ? BT.litX : BT.unlitX);
+        for (const t of rec.tris) {
+          const m = rec.pose[t.obj]; if (!m) continue;
+          const v = t.v.map(w => {
+            const p = BT.points[t.obj][w.i];
+            let X = m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2] + m[0][3] + dx;
+            let Y = m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2] + m[1][3];
+            let Z = m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + m[2][3];
+            if (pop !== 1) { X = x + pop * (X - x); Y = C[1] + pop * (Y - C[1]); Z = C[2] + pop * (Z - C[2]); }
+            return [320 + S.focal * X / Z, 240 + S.focal * Y / Z, 1 / Z];
+          });
+          const ic = t.obj === "icon" && BT.icons[name];
+          const tt = ic ? (t["icon:" + name] || (t["icon:" + name] = Object.assign({}, t, { tex: ic.tex, tsp: ic.tsp, key: null }))) : t;
+          out.push({ t: tt, v, c: t.v.map(w => w.c), f: t.v.map(w => w.f), uv: t.v.map(w => w.uv) });
+        }
+      });
+      return out;
+    }
+    // ---- TRACK and TIME: the BIOS's own digit shapes, in their places
+    const minx = g => Math.min(...g.flatMap(t => t.v.map(v => v[0])));
+    if (D.shift.track1 === undefined && D.trackOne.length) D.shift.track1 = minx(D.trackOne) - minx(D.glyphs[1]);
+    function digitTris(st) {
+      const secs = Math.max(0, Math.floor(st.seconds)), mm = Math.floor(secs / 60) % 100, ss = secs % 60, tr = st.track % 100;
+      const want = { time0: Math.floor(mm / 10), time1: mm % 10, time2: Math.floor(ss / 10), time3: ss % 10, track0: Math.floor(tr / 10), track1: tr % 10 };
+      const out = [];
+      const add = (t, dx) => out.push({ t: t.m || (t.m = { list: "tr", tex: "", tsp: t.tsp, pcw: t.pcw }), v: t.v.map(v => [v[0] + dx, v[1], v[2]]), c: t.c, f: t.f, uv: [[0, 0], [0, 0], [0, 0]] });
+      for (const cell in want) {
+        const sh = D.shift[cell]; if (sh === undefined) continue;
+        for (const t of D.glyphs[want[cell]]) add(t, sh);
+      }
+      for (const t of D.colon) add(t, 0);
+      return out;
+    }
+    const overlay = name => ((S.overlays || {})[name] || []).map(t => ({ t, v: t.v, c: t.c, f: t.f, uv: t.uv }));
+
+    // target: null for the page, or a framebuffer (the CRT picture's input)
+    function draw(st, target) {
+      pose();
+      lightFaces();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target || null);
+      gl.useProgram(prog); gl.bindVertexArray(vao); gl.activeTexture(gl.TEXTURE0);
+      gl.viewport(0, 0, 640, 480);
+      gl.depthMask(true); gl.disable(gl.BLEND);
+      gl.clearColor(0, 0, 0, 1); gl.clearDepth(0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.GEQUAL);
+      const onBack = st.cursor === "back", blink = ((1000 + NOW - 10) % 16 + 16) % 16 < 8;   // the console's 16-frame blink
+      for (const i of backSpiral) COL.set(onBack ? [240, 32, 0, 208] : [0, 0, 0, 0], i * 4);
+      for (const i of backFrame) COL.set(onBack && blink ? [204, 204, 0, 255] : [51, 51, 51, 192], i * 4);
+      attr("pos", POS, 3, gl.FLOAT, false); attr("base", COL, 4, gl.UNSIGNED_BYTE, true);
+      attr("offs", SPC, 4, gl.UNSIGNED_BYTE, true); attr("uv", UV, 2, gl.FLOAT, false);
+      // opaque and punch-through first, then the see-through triangles back to front
+      const z = i => POS[i * 3 + 2];
+      const near = t => Math.min(z(t.a), z(t.b), z(t.c));   // Flycast's key: the nearest vertex, stable for ties
+      const keep = st.listing ? t => !t.hud && shown(t) : shown;
+      const opaque = TRI.filter(t => S.polys[t.poly].list !== "tr" && keep(t));
+      const clear = TRI.filter(t => S.polys[t.poly].list === "tr" && keep(t))
+        .map(t => [t, near(t)]).sort((a, b) => a[1] - b[1]).map(x => x[0]);
+      const order = opaque.concat(clear);
+      const idx = new Uint32Array(order.length * 3);
+      order.forEach((t, k) => { idx[k * 3] = t.a; idx[k * 3 + 1] = t.b; idx[k * 3 + 2] = t.c; });
+      if (!B.idx) B.idx = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, B.idx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.DYNAMIC_DRAW);
+      let start = 0;
+      gl.depthMask(true);
+      for (let k = 1; k <= order.length; k++) {
+        if (k === order.length || order[k].poly !== order[start].poly) {
+          const p = S.polys[order[start].poly];
+          if (p.list === "tr") gl.depthMask(false);
+          setPoly(p, p.list);
+          gl.drawElements(gl.TRIANGLES, (k - start) * 3, gl.UNSIGNED_INT, start * 12);
+          start = k;
+        }
+      }
+      if (st.repeat === 1 && !st.listing) drawTris(overlay("repeatOne"));
+      if (st.repeat === 2 && !st.listing) drawTris(overlay("repeatAll"));
+      drawTris(buttonTris(st));
+      if (!st.listing) drawTris(digitTris(st));
+      // the console shows the colours as drawn: make every pixel opaque for the page
+      gl.colorMask(false, false, false, true); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.colorMask(true, true, true, true);
+    }
+
+    return {
+      // one console frame (1/60 s)
+      step() { NOW++; stepDisc(); },
+      get now() { return NOW; },
+      setMode, draw, gl,
+      setSwap(s) { swap = s || {}; },
+      get ready() { return loading === 0; },
+      labelTex: S.labelTex || null
+    };
+  }
+
+  // ======================================================================
+  // CRT (an extra): the picture as a TV shows it. The console's 640x480 frame
+  // is encoded to a composite signal sampled at 4x the colour subcarrier, then
+  // decoded the way a TV does (luma and chroma filters, PAL's delay line), and
+  // drawn as a tube: 480i fields with Gaussian beams, phosphor persistence, a
+  // slot mask, glow, curvature and the tube's gamma.
+  //   "ntsc":   YIQ on 3.579545 MHz, 754 samples a line; the phase flips every
+  //             line and every frame (dot crawl). D65 white.
+  //   "ntsc-j": the same signal; Japanese sets' 9300 K white.
+  //   "pal":    YUV on 4.43361875 MHz, 922 samples a line, V switching every
+  //             line, decoded with a delay line. 50 Hz.
+  // ======================================================================
+  function createCRT(gl) {
+    if (!gl.getExtension("EXT_color_buffer_float")) return null;
+    gl.getExtension("OES_texture_float_linear");
+    const FULL = `#version 300 es
+void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+    const HEAD = `#version 300 es
+precision highp float;
+const float PI = 3.14159265;
+uniform int pal; uniform float frame, W;
+out vec4 o;
+// the subcarrier's phase at sample n of frame line l (0 = top), in radians
+float phase(float n, float l) {
+  if (pal == 1) return PI * 0.5 * n + l * PI * 1.5 + frame * PI * 0.5;
+  return PI * 0.5 * n + PI * (l + frame) + 0.576;      // 0.576 rad = 33 degrees: the I axis
+}
+// a windowed-sinc low-pass tap: cutoff f (in samples), at offset k, half length R
+float lp(float k, float f, float R) {
+  float x = 2.0 * PI * f * k;
+  float s = k == 0.0 ? 2.0 * f : sin(x) / (PI * k);
+  return s * (0.5 + 0.5 * cos(PI * k / (R + 1.0)));
+}
+`;
+    const ENC = HEAD + `
+uniform sampler2D src;
+void main() {
+  float n = floor(gl_FragCoord.x), y = gl_FragCoord.y, l = 479.0 - floor(y);
+  vec3 c = texture(src, vec2((n + 0.5) / W, y / 480.0)).rgb;
+  float Y = dot(c, vec3(0.299, 0.587, 0.114)), p = phase(n, l), s;
+  if (pal == 1) {
+    float U = 0.492 * (c.b - Y), V = 0.877 * (c.r - Y);
+    float sw = mod(l, 2.0) < 1.0 ? 1.0 : -1.0;            // V switches every line
+    s = Y + U * sin(p) + sw * V * cos(p);
+  } else {
+    float I = dot(c, vec3(0.596, -0.274, -0.322)), Q = dot(c, vec3(0.211, -0.523, 0.312));
+    s = Y + I * cos(p) + Q * sin(p);
+  }
+  o = vec4(s, 0.0, 0.0, 1.0);
+}`;
+    const DEC1 = HEAD + `
+uniform sampler2D sig;
+void main() {                     // luma: a low-pass around 3 MHz (a notch TV, so some dot crawl gets through)
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float f = pal == 1 ? 3.5 / 17.734 : 3.0 / 14.318, R = 12.0, Y = 0.0, sum = 0.0;
+  for (float k = -R; k <= R; k++) {
+    float h = lp(k, f, R); sum += h;
+    Y += h * texelFetch(sig, ivec2(clamp(float(p.x) + k, 0.0, W - 1.0), p.y), 0).r;
+  }
+  Y /= sum;
+  o = vec4(Y, texelFetch(sig, p, 0).r - Y, 0.0, 1.0);    // luma, and what is left: the chroma
+}`;
+    const DEC2 = HEAD + `
+uniform sampler2D yc;
+vec2 demod(int row, float l, float f1, float f2) {      // the two colour signals of one line
+  float n0 = floor(gl_FragCoord.x), R = 28.0;
+  vec2 a = vec2(0.0), s = vec2(0.0);
+  for (float k = -R; k <= R; k++) {
+    float n = clamp(n0 + k, 0.0, W - 1.0);
+    float c = texelFetch(yc, ivec2(n, row), 0).g, p = phase(n, l);
+    vec2 h = vec2(lp(k, f1, R), lp(k, f2, R)); s += h;
+    a += h * c * vec2(cos(p), sin(p)) * 2.0;
+  }
+  return a / s;
+}
+void main() {
+  int row = int(gl_FragCoord.y); float l = 479.0 - float(row);
+  float Y = texelFetch(yc, ivec2(gl_FragCoord.xy), 0).r;
+  vec3 rgb;
+  if (pal == 1) {
+    float f = 1.3 / 17.734;
+    vec2 a = demod(row, l, f, f);
+    float sw = mod(l, 2.0) < 1.0 ? 1.0 : -1.0;
+    vec2 uv = vec2(a.y, a.x * sw);
+    if (row + 2 < 480) {                                 // the delay line: the line before in the same field
+      vec2 b = demod(row + 2, l - 2.0, f, f);
+      float sb = mod(l - 2.0, 2.0) < 1.0 ? 1.0 : -1.0;
+      uv = 0.5 * (uv + vec2(b.y, b.x * sb));
+    }
+    rgb = vec3(Y + 1.140 * uv.y, Y - 0.395 * uv.x - 0.581 * uv.y, Y + 2.032 * uv.x);
+  } else {
+    vec2 iq = demod(row, l, 1.3 / 14.318, 0.5 / 14.318);
+    rgb = vec3(Y + 0.956 * iq.x + 0.621 * iq.y, Y - 0.272 * iq.x - 0.647 * iq.y, Y - 1.106 * iq.x + 1.703 * iq.y);
+  }
+  o = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+}`;
+    const TUBE = HEAD + `
+uniform sampler2D pic; uniform vec2 size; uniform int field, jp;
+vec3 lin(vec3 c) { return pow(c, vec3(2.4)); }          // the tube's gamma
+// one field's beams near frame line yl: the two closest lines of that field
+vec3 beams(float u, float yl, float fld) {
+  float base = floor((yl - fld) / 2.0) * 2.0 + fld;
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 2; i++) {
+    float L = base + 2.0 * float(i);
+    if (L < 0.0 || L > 479.0) continue;
+    vec3 c = lin(texture(pic, vec2(u, (479.0 - L + 0.5) / 480.0)).rgb);
+    float b = dot(c, vec3(0.3, 0.6, 0.1));
+    float sig = mix(0.30, 0.50, sqrt(b));               // brighter beams are wider
+    float d = (yl - L) / 2.0;
+    acc += c * exp(-0.5 * d * d / (sig * sig)) / (sig * 2.5066);
+  }
+  return acc;
+}
+void main() {
+  vec2 p = gl_FragCoord.xy / size;                      // 0..1, y up
+  vec2 c = p * 2.0 - 1.0;
+  c *= 1.0 + 0.035 * c.yx * c.yx;                       // the glass's curve
+  c *= 0.97;                                            // a little overscan, as TVs had
+  if (abs(c.x) > 1.0 || abs(c.y) > 1.0) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  vec2 t = c * 0.5 + 0.5;
+  float yl = (1.0 - t.y) * 480.0 - 0.5;
+  float f = float(field);
+  vec3 col = beams(t.x, yl, f) + 0.35 * beams(t.x, yl, 1.0 - f);   // this field, and the last one fading
+  col /= 1.35;
+  col += 0.05 * lin(textureLod(pic, t, 3.0).rgb);       // glow in the glass
+  // slot mask: red, green and blue stripes, every other column of slots shifted
+  vec2 q = gl_FragCoord.xy;
+  float strength = size.y >= 700.0 ? 0.35 : 0.15;
+  vec3 m = vec3(1.0 - strength);
+  int k = int(mod(q.x, 3.0));
+  m[k] = 1.0;
+  float slot = mod(q.y + (mod(floor(q.x / 3.0), 2.0) * 2.0), 4.0) < 1.0 ? 1.0 - strength : 1.0;
+  col *= m * slot * (1.0 + strength);
+  if (jp == 1) col *= vec3(0.88, 0.96, 1.10);           // 9300 K
+  float e = 1.0 - 0.18 * pow(dot(c, c) / 2.0, 1.5);     // the corners a little darker
+  o = vec4(pow(clamp(col * e, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+}`;
+    const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x);
+      if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+    const vs = sh(gl.VERTEX_SHADER, FULL);
+    const program = fs => { const p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return p; };
+    const P = { enc: program(ENC), dec1: program(DEC1), dec2: program(DEC2), tube: program(TUBE) };
+    const vao = gl.createVertexArray();
+    const target = (w, h, fmt, ifmt, type, mip) => {
+      const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, w, h, 0, fmt, type, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      return { tex, fb, w, h };
+    };
+    // the console's frame (with a depth buffer for the scene)
+    const scene = target(640, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE);
+    const depth = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, 640, 480);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fb); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    const sets = {};
+    function chain(pal) {          // the signal's buffers, one set per system (754 or 922 samples a line)
+      const W = pal ? 922 : 754;
+      if (!sets[W]) sets[W] = { W, sig: target(W, 480, gl.RED, gl.R32F, gl.FLOAT), yc: target(W, 480, gl.RG, gl.RG32F, gl.FLOAT),
+                                pic: target(W, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE, true) };
+      return sets[W];
+    }
+    function pass(p, out, inputs, set) {
+      gl.useProgram(p);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, out ? out.fb : null);
+      inputs.forEach(([name, tex], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(gl.getUniformLocation(p, name), i); });
+      set(n => gl.getUniformLocation(p, n));
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    return {
+      target: scene.fb,
+      // draw the TV picture of the console's frame onto the page's canvas
+      render(mode, frame, w, h) {
+        const pal = mode === "pal" ? 1 : 0, c = chain(pal);
+        gl.bindVertexArray(vao);
+        gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(false);
+        const common = u => { gl.uniform1i(u("pal"), pal); gl.uniform1f(u("frame"), frame % 4); gl.uniform1f(u("W"), c.W); };
+        gl.viewport(0, 0, c.W, 480);
+        pass(P.enc, c.sig, [["src", scene.tex]], common);
+        pass(P.dec1, c.yc, [["sig", c.sig.tex]], common);
+        pass(P.dec2, c.pic, [["yc", c.yc.tex]], common);
+        gl.bindTexture(gl.TEXTURE_2D, c.pic.tex); gl.generateMipmap(gl.TEXTURE_2D);
+        gl.viewport(0, 0, w, h);
+        pass(P.tube, null, [["pic", c.pic.tex]], u => { common(u); gl.uniform2f(u("size"), w, h); gl.uniform1i(u("field"), frame % 2); gl.uniform1i(u("jp"), mode === "ntsc-j" ? 1 : 0); });
+        gl.activeTexture(gl.TEXTURE0);
+      }
+    };
+  }
+
+  // ======================================================================
+  // The player: the page around the scene (buttons to click, the title,
+  // the extras) and the audio.
+  // ======================================================================
+  // Where the buttons are on the 640x480 screen, for clicks.
+  const HIT = {
+    back: [58, 370, 71, 70], prev: [136, 371, 96, 62], stop: [228, 382, 94, 51],
+    play: [316, 370, 96, 62], next: [406, 370, 96, 62], repeat: [499, 370, 93, 63]
   };
-  // The centre of each lit pill in its box: it breathes and pops from there (measured on the console).
-  const PILL_CENTRE = { back: [35.5, 35], prev: [48, 39.5], stop: [45.5, 28.5], play: [48.5, 40.5], next: [47.5, 40], repeat: [45.5, 40.5] };
   const LABELS = { back: "back", prev: "previous track", stop: "stop", play: "play / pause", next: "next track", repeat: "repeat" };
 
   function el(tag, cls, parent) {
@@ -58,56 +640,24 @@
   }
 
   function mount(root, opts) {
-    opts = Object.assign({ tracks: [], assets: "dc-player/assets/", disc: "label", showTitle: true, seek: false, trackList: false, repeatLit: false, onBack: null, onChange: null }, opts || {});
+    opts = Object.assign({ tracks: [], assets: "dc-player/assets/", disc: "label", showTitle: true, seek: false, trackList: false, repeatLit: false, crt: "", onBack: null, onChange: null }, opts || {});
     const A = opts.assets.replace(/\/?$/, "/");
-    const V = opts.version ? "?v=" + encodeURIComponent(opts.version) : "";  // bump it when the graphics change
+    const V = opts.version ? "?v=" + encodeURIComponent(opts.version) : "";
     root.classList.add("dcp", "stopped");
     root.tabIndex = 0;
     root.setAttribute("role", "group");
     root.setAttribute("aria-label", "CD player");
 
     const stage = el("div", "dcp-stage", root);
-    img(A + "bg.png" + V, "dcp-bg", stage);
+    const canvas = el("canvas", "dcp-screen", stage);
+    canvas.width = 640; canvas.height = 480;
+    const note = el("div", "dcp-note", stage);
+    note.hidden = true;
 
-    // the disc
-    const scene = el("div", "dcp-scene", stage);
-    const spin = el("div", "dcp-spin", el("div", "dcp-turn", el("div", "dcp-tilt", scene)));
-    const front = el("div", "dcp-face dcp-front", spin);
-    const back = el("div", "dcp-face dcp-back", spin);
-    img(A + "rainbow.png" + V, "", back);
-    const label = img(A + "label.png" + V, "", front);
-    const cover = img("", "dcp-cover", front); cover.hidden = true;
-    const ring = el("div", "dcp-ring", front); ring.hidden = true;
-    const hub = img(A + "hub.png" + V, "dcp-hub", front);
-    hub.style.position = "absolute";
-
-    // the numbers
-    const digitImg = (x, y) => img(A + "digit-0.png" + V, "dcp-digit", stage, x, y);
-    const trackD = LAYOUT.digits.track.map(p => digitImg(p[0], p[1]));
-    const timeD = LAYOUT.digits.time.map(p => digitImg(p[0], p[1]));
-    img(A + "digit-colon.png" + V, "", stage, LAYOUT.digits.colon[0], LAYOUT.digits.colon[1]);
-
-    // the buttons
-    const lit = {}, btn = {};
-    for (const name of LAYOUT.order) {
-      const [x, y, w, h] = LAYOUT.buttons[name];
-      const [cx, cy] = PILL_CENTRE[name];
-      // The pills as the console animates them: recorded loops (pill-*.webp unlit, lit-*.webp lit),
-      // 10.5 s each. Without them (an older set) the still lit pictures breathe instead.
-      if (name !== "back") {
-        const u = img(A + "pill-" + name + ".webp" + V, "dcp-pill", stage, x, y);
-        u.addEventListener("error", () => u.remove());
-      }
-      lit[name] = el("div", "dcp-lit dcp-lit-" + name, stage);
-      Object.assign(lit[name].style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px", transformOrigin: cx + "px " + cy + "px" });
-      const li = img("", "", lit[name], 0, 0);
-      li.dataset.anim = A + "lit-" + name + ".webp" + V;
-      li.dataset.still = A + "lit-" + name + ".png" + V;
-      li.addEventListener("error", () => {      // no loop in this set: the still picture, breathing
-        if (li.src.indexOf(".webp") < 0) return;
-        li.dataset.noLoop = "1"; li.src = li.dataset.still; lit[name].classList.add("breathe");
-      });
-      lit[name].addEventListener("animationend", (e) => { if (e.animationName === "dcp-pop") lit[name].classList.remove("pop"); });
+    // the buttons: a hit area over each pill
+    const btn = {};
+    for (const name of ORDER) {
+      const [x, y, w, h] = HIT[name];
       const b = el("button", "dcp-btn", stage);
       b.type = "button"; b.tabIndex = -1;
       b.setAttribute("aria-label", LABELS[name]);
@@ -116,10 +666,6 @@
       b.addEventListener("click", () => { setCursor(name); press(name); root.focus({ preventScroll: true }); });
       btn[name] = b;
     }
-    // the repeat mode, shown as on the console: a small pill beside the track number
-    // ("1" and arrows: this track again; arrows alone: the whole list again)
-    const repeatIcon = img("", "dcp-repeat", stage, 195, 147);
-    repeatIcon.hidden = true;
     btn.repeat.setAttribute("aria-label", "repeat: off");
 
     const spacer = el("div", "", root);
@@ -151,14 +697,13 @@
         tint("#333333", 1, 1);
         tint("#cccccc", 0, 0);
       };
-      if (font.complete && font.naturalWidth) draw(); else pending.push(draw);
+      if (font.complete && font.naturalWidth) draw(); else pending.push(() => { draw(); if (typeof fit === "function") fit(); });
       return canvas;
     }
 
     // the track list (trackList: true): Settings-screen rows over the sky, opened by BACK
     const list = el("div", "dcp-list", stage);
     list.hidden = true;
-    img(A + "bg-list.png" + V, "dcp-list-bg", list, 0, 0);
     const listBox = el("div", "dcp-list-rows", list);
     let listTop = 0;
     const ROW0 = 40, PITCH = 78, SHOWN = 4;
@@ -176,36 +721,77 @@
     const seekEnd = text(el("canvas", "dcp-text dcp-seek-end", seekBar), "--:--");
     seek.hidden = !opts.seek;
 
+    // the track name, in the BIOS's ROM font like the extras (the text itself stays for screen readers)
     const title = el("div", "dcp-title", root);
     title.hidden = !opts.showTitle;
+    const titleText = el("span", "dcp-title-text", title);
+    const titleImg = el("canvas", "dcp-title-font", title);
+    titleImg.setAttribute("aria-hidden", "true");
+    function showTitle(str) {
+      titleText.textContent = str;
+      text(titleImg, str, 50);
+      fit();
+    }
     const audio = new Audio();
     audio.preload = "none";
 
-    let tracks = [], index = 0, repeat = 0, cursor = "play";   // repeat: 0 off, 1 this track, 2 all
+    let tracks = [], index = 0, repeat = 0, cursor = "play", mode = "stopped", pressed = null;   // repeat: 0 off, 1 this track, 2 all
 
-    function setDigits(list, text) {
-      for (let k = 0; k < list.length; k++) list[k].src = A + "digit-" + text[k] + ".png" + V;
+    // ---- the scene, once its data is in
+    let scene = null;
+    const isStill = () => root.classList.contains("still") || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    fetch(A + "scene.json" + V).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(data => {
+      scene = createScene(canvas, data, hash => A + "tex/" + hash + ".png" + V);
+      if (!scene) { note.textContent = "This browser has no WebGL 2."; note.hidden = false; return; }
+      scene.setMode(mode === "paused" ? "playing" : mode, true);
+      if (mode === "paused") scene.setMode("paused", true);
+      showDisc();
+      run();
+    }).catch(() => {
+      note.textContent = "The scene isn't here yet: make it from your BIOS with extract/ (see the README).";
+      note.hidden = false;
+    });
+    // the TV picture (crt: "ntsc", "ntsc-j" or "pal"), made when first wanted
+    let crt = null, crtFailed = false;
+    const tvMode = () => ["ntsc", "ntsc-j", "pal"].indexOf(opts.crt) >= 0 ? opts.crt : "";
+    function tv() {
+      if (!tvMode() || !scene || crtFailed) return null;
+      if (!crt) { try { crt = createCRT(scene.gl); } catch (e) { crt = null; } if (!crt) crtFailed = true; }
+      return crt;
     }
-    function two(n) { n = Math.max(0, Math.floor(n)); return (n < 10 ? "0" : "") + (n % 100); }
-    function showTime() {
-      const t = audio.currentTime || 0;
-      setDigits(timeD, two(t / 60) + two(t % 60));
+    // 60 console frames a second (50 on a PAL TV), whatever the screen's refresh rate
+    function run() {
+      let t0 = performance.now(), done = 0, rate = 60;
+      const tick = () => {
+        const r = tvMode() === "pal" ? 50 : 60;
+        if (r !== rate) { rate = r; t0 = performance.now() - done * 1000 / rate; }
+        const want = Math.floor((performance.now() - t0) * rate / 1000);
+        if (isStill()) { t0 = performance.now() - done * 1000 / rate; }
+        else {
+          let n = want - done;
+          if (n > 120) { done += n - 120; n = 120; }   // after a long pause (a hidden tab), don't race to catch up
+          for (; n > 0; n--) { scene.step(); done++; }
+        }
+        try {
+          const c = tv();
+          if (c) { scene.draw(look(), c.target); c.render(tvMode(), scene.now, canvas.width, canvas.height); }
+          else scene.draw(look(), null);
+        }
+        catch (e) { note.textContent = "The scene could not be drawn: " + e.message; note.hidden = false; return; }
+        requestAnimationFrame(tick);
+      };
+      tick();
     }
-    function setCursor(name) {
-      cursor = name;
-      // with repeatLit on, the repeat button also stays lit while a repeat mode is on
-      for (const n in lit) {
-        const on = n === name || (n === "repeat" && opts.repeatLit && repeat > 0);
-        const li = lit[n].firstChild;
-        const still = root.classList.contains("still") || matchMedia("(prefers-reduced-motion: reduce)").matches;
-        const want = still ? li.dataset.still : li.dataset.anim;       // a lit loop loads the first time it lights up
-        if (on && !li.dataset.noLoop && li.getAttribute("src") !== want) li.src = want;
-        lit[n].classList.toggle("on", on);
-      }
+    function look() {
+      return { cursor, repeat, repeatLit: opts.repeatLit, press: pressed, listing: !list.hidden, track: index + 1, seconds: mode === "stopped" ? 0 : (audio.currentTime || 0) };
     }
+
+    function setCursor(name) { cursor = name; }
     function state(s) {
+      mode = s;
       root.classList.remove("stopped", "playing", "paused");
       root.classList.add(s);
+      if (scene) scene.setMode(s, isStill());
     }
     function clock(t) {
       if (!isFinite(t) || t < 0) t = 0;
@@ -225,7 +811,7 @@
     function seekTo(f) {
       f = Math.max(0, Math.min(1, f));
       if (!audio.src) load(index);
-      const go = () => { audio.currentTime = f * audio.duration; showTime(); showSeek(); };
+      const go = () => { audio.currentTime = f * audio.duration; showSeek(); };
       if (isFinite(audio.duration)) go(); else { audio.preload = "metadata"; audio.addEventListener("loadedmetadata", go, { once: true }); audio.load(); }
     }
     function fraction(e) { const r = seekBar.getBoundingClientRect(); return (e.clientX - r.left) / r.width; }
@@ -284,35 +870,80 @@
       const s = root.clientWidth / 640;
       stage.style.transform = "scale(" + s + ")";
       spacer.style.height = (480 * s) + "px";
+      // with the TV on, the canvas has the screen's own pixels (the mask and the beams need them)
+      const dpr = window.devicePixelRatio || 1;
+      const w = tvMode() && !crtFailed ? Math.min(2560, Math.round(640 * s * dpr)) : 640, h = Math.round(w * 3 / 4);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      titleImg.style.height = (25 * s) + "px";            // the font's 24 px rows, at the player's scale
+      titleImg.style.width = (titleImg.width * s) + "px";
     }
 
-    function showDisc(t) {
-      const useCover = opts.disc === "cover" && t.cover;
-      cover.hidden = ring.hidden = !useCover;
-      label.hidden = !!useCover;
-      if (useCover) cover.src = t.cover;
+    // disc: "cover" puts the track's cover where the Dreamcast label is: the label's own
+    // picture, with the cover filling the ring between its rim and its hole
+    const arts = {};
+    let labelImg = null;
+    function discArt(src) {
+      if (arts[src]) return arts[src];
+      return (arts[src] = new Promise(done => {
+        const go = () => {
+          const cover = new Image();
+          cover.crossOrigin = "anonymous";
+          cover.onload = () => {
+            const N = labelImg.naturalWidth, c = document.createElement("canvas");
+            c.width = c.height = N;
+            const g = c.getContext("2d");
+            g.drawImage(labelImg, 0, 0);
+            // the rim and the hole, read from the label's see-through parts along its middle row
+            const row = g.getImageData(0, N >> 1, N, 1).data;
+            let outer = 0, hole = 0;
+            for (let x = 0; x < N / 2; x++) if (row[x * 4 + 3] > 128) { outer = N / 2 - x; break; }
+            for (let x = N >> 1; x < N; x++) if (row[x * 4 + 3] > 128) { hole = x - N / 2; break; }
+            g.save();
+            g.beginPath(); g.arc(N / 2, N / 2, outer - 4, 0, Math.PI * 2); g.arc(N / 2, N / 2, hole + 4, 0, Math.PI * 2, true); g.clip();
+            g.translate(N, 0); g.scale(-1, 1);                // stored mirrored, like the label
+            const k = Math.max(N / cover.naturalWidth, N / cover.naturalHeight);
+            const w = cover.naturalWidth * k, h = cover.naturalHeight * k;
+            g.drawImage(cover, (N - w) / 2, (N - h) / 2, w, h);
+            g.restore();
+            done(c);
+          };
+          cover.onerror = () => done(null);
+          cover.src = src;
+        };
+        if (labelImg && labelImg.complete) go();
+        else {
+          labelImg = labelImg || new Image();
+          labelImg.addEventListener("load", go, { once: true });
+          labelImg.addEventListener("error", () => done(null), { once: true });
+          if (!labelImg.src) labelImg.src = A + "tex/" + scene.labelTex + ".png" + V;
+        }
+      }));
+    }
+    function showDisc() {
+      if (!scene || !scene.labelTex) return;
+      const t = tracks[index];
+      if (!(opts.disc === "cover" && t && t.cover)) { scene.setSwap({}); return; }
+      const want = t.cover;
+      discArt(want).then(c => {
+        const now = tracks[index];
+        if (now && now.cover === want && opts.disc === "cover") scene.setSwap(c ? { [scene.labelTex]: c } : {});
+      });
     }
     function load(i) {
       if (!tracks.length) return;
       index = (i + tracks.length) % tracks.length;
       const t = tracks[index];
       audio.src = t.src;
-      setDigits(trackD, two(index + 1));
-      showDisc(t);
-      title.textContent = t.title || "";
-      showTime();
+      showDisc();
+      showTitle(t.title || "");
       showSeek();
       if (opts.onChange) opts.onChange(index, t);
     }
     function play() { if (!tracks.length) return; if (!audio.src) load(index); audio.play().catch(() => {}); }
     function pause() { audio.pause(); }
-    function stop() { audio.pause(); try { audio.currentTime = 0; } catch (e) {} state("stopped"); showTime(); }
-    function pop(name) {      // the console pops a button when pressed
-      const l = lit[name];
-      l.classList.remove("pop"); void l.offsetWidth; l.classList.add("pop");
-    }
+    function stop() { audio.pause(); try { audio.currentTime = 0; } catch (e) {} state("stopped"); }
     function press(name) {
-      pop(name);
+      if (name !== "back" && scene) pressed = { name, t: scene.now };   // the console pops a pressed button
       if (name === "play") { audio.paused ? play() : pause(); }
       else if (name === "stop") stop();
       else if (name === "prev") { const was = !audio.paused; if (audio.currentTime > 3) audio.currentTime = 0; else load(index - 1); if (was) play(); }
@@ -320,17 +951,13 @@
       else if (name === "repeat") {
         // off -> this track -> all -> off, as on the console
         repeat = (repeat + 1) % 3;
-        repeatIcon.hidden = !repeat;
-        if (repeat) repeatIcon.src = A + (repeat === 1 ? "repeat-one.png" : "repeat-all.png") + V;
         btn.repeat.setAttribute("aria-label", "repeat: " + ["off", "this track", "all"][repeat]);
-        setCursor(cursor);
       }
       else if (name === "back") { if (opts.onBack) opts.onBack(); else if (opts.trackList) openList(list.hidden); }
     }
 
     audio.addEventListener("play", () => state("playing"));
     audio.addEventListener("pause", () => { if (audio.currentTime > 0 && !audio.ended) state("paused"); });
-    audio.addEventListener("timeupdate", showTime);
     audio.addEventListener("timeupdate", showSeek);
     audio.addEventListener("loadedmetadata", showSeek);
     audio.addEventListener("emptied", showSeek);
@@ -354,9 +981,9 @@
         return;
       }
       if (e.key === "Escape" || e.key === "Backspace") { press("back"); e.preventDefault(); return; }
-      const k = LAYOUT.order.indexOf(cursor);
-      if (e.key === "ArrowLeft") { setCursor(LAYOUT.order[Math.max(0, k - 1)]); e.preventDefault(); }
-      else if (e.key === "ArrowRight") { setCursor(LAYOUT.order[Math.min(LAYOUT.order.length - 1, k + 1)]); e.preventDefault(); }
+      const k = ORDER.indexOf(cursor);
+      if (e.key === "ArrowLeft") { setCursor(ORDER[Math.max(0, k - 1)]); e.preventDefault(); }
+      else if (e.key === "ArrowRight") { setCursor(ORDER[Math.min(ORDER.length - 1, k + 1)]); e.preventDefault(); }
       else if (e.key === "Enter" || e.key === " ") { press(cursor); e.preventDefault(); }
     });
 
@@ -366,8 +993,7 @@
       title.hidden = !opts.showTitle;
       seek.hidden = !opts.seek;
       if (!opts.trackList) openList(false);
-      setCursor(cursor);
-      if (tracks.length) showDisc(tracks[index]);
+      showDisc();
       fit();
     }
 
@@ -378,11 +1004,11 @@
     }
 
     new ResizeObserver(fit).observe(root);
-    setCursor("play");
     setTracks(opts.tracks);
     fit();
 
-    return { load, play, pause, stop, setTracks, setOptions, audio, get index() { return index; }, get tracks() { return tracks; }, root };
+    return { load, play, pause, stop, setTracks, setOptions, audio, get index() { return index; }, get tracks() { return tracks; }, root,
+      get _scene() { return scene; } };      // for tests: step the scene by hand
   }
 
   window.DCPlayer = { mount };
