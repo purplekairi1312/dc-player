@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dc-player: the Dreamcast CD player for your web page</title>
 <meta name="description" content="The Dreamcast BIOS CD player, drawn from the console's own 3D scene, for playing your music on a web page.">
-<link rel="stylesheet" href="dc-player.css?v=13">
+<link rel="stylesheet" href="dc-player.css?v=14">
 <style>
   :root { --sky: #afd3d6; --blue: #4161bf; --ink: #e8eef8; --dim: #a9b8dc; --panel: #18214a; --line: #34458c; --code: #0d1330; }
   * { box-sizing: border-box; }
@@ -126,6 +126,7 @@
         <label class="row"><input id="seek" type="checkbox"> a time bar</label>
         <label class="row"><input id="list" type="checkbox"> BACK opens the track list</label>
         <label class="row"><input id="replit" type="checkbox"> repeat stays lit while on</label>
+        <label class="row"><input id="full" type="checkbox"> fullscreen button (or double-click, or F)</label>
         <select id="crt" aria-label="CRT filter">
           <option value="">CRT: off</option>
           <option value="ntsc">CRT: Sony KV-27S42 (NTSC)</option>
@@ -230,7 +231,7 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
   </div>
 </footer>
 
-<script src="dc-player.js?v=13"></script>
+<script src="dc-player.js?v=14"></script>
 <script>
 (function () {
   "use strict";
@@ -244,7 +245,7 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
   // Track 2: dolphin sanctuary by purplekairi1312. It is kept scrambled and only unscrambled
   // in memory, so there is no audio file to save here. Please buy it if you like it.
   var demo = { title: "dolphin sanctuary", src: "about:blank", cover: "demo/dolphin-sanctuary.jpg" };
-  var player = DCPlayer.mount(document.getElementById("player"), { assets: "assets/", version: "13",
+  var player = DCPlayer.mount(document.getElementById("player"), { assets: "assets/", version: "14",
     tracks: [{ title: "boot.FPD", src: "demo/boot.mp3" }, demo] });
   // The track is unscrambled by a service worker (sw.js), which serves it at a normal address:
   // some hosts (sourcehut pages) only allow audio from real addresses. Without service workers,
@@ -281,7 +282,7 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
   var $ = function (id) { return document.getElementById(id); };
   function settings() {
     return { disc: $("disc").value, showTitle: $("title").checked, width: +$("size").value, still: $("still").checked,
-             seek: $("seek").checked, trackList: $("list").checked, repeatLit: $("replit").checked, crt: $("crt").value };
+             seek: $("seek").checked, trackList: $("list").checked, repeatLit: $("replit").checked, fullscreen: $("full").checked, crt: $("crt").value };
   }
   function exampleHtml(s, forZip) {
     return [
@@ -297,7 +298,7 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
       '    assets: "dc-player/assets/",',
       '    disc: "' + s.disc + '",',
       '    showTitle: ' + s.showTitle + ','
-    ].concat(s.seek ? ['    seek: true,'] : [], s.trackList ? ['    trackList: true,'] : [], s.repeatLit ? ['    repeatLit: true,'] : [], s.crt ? ['    crt: "' + s.crt + '",'] : [], [
+    ].concat(s.seek ? ['    seek: true,'] : [], s.trackList ? ['    trackList: true,'] : [], s.repeatLit ? ['    repeatLit: true,'] : [], s.fullscreen ? ['    fullscreen: true,'] : [], s.crt ? ['    crt: "' + s.crt + '",'] : [], [
       '    tracks: [',
       '      { title: "first track", src: "music/first.mp3", cover: "music/first.jpg" },',
       '      { title: "second track", src: "music/second.mp3" }',
@@ -311,10 +312,10 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
     $("size-val").textContent = s.width;
     $("wrap").style.maxWidth = s.width + "px";
     player.root.classList.toggle("still", s.still);
-    player.setOptions({ disc: s.disc, showTitle: s.showTitle, seek: s.seek, trackList: s.trackList, repeatLit: s.repeatLit, crt: s.crt });
+    player.setOptions({ disc: s.disc, showTitle: s.showTitle, seek: s.seek, trackList: s.trackList, repeatLit: s.repeatLit, fullscreen: s.fullscreen, crt: s.crt });
     $("code").value = exampleHtml(s, false);
   }
-  ["disc", "size", "title", "still", "seek", "list", "replit", "crt"].forEach(function (id) { $(id).addEventListener("input", apply); });
+  ["disc", "size", "title", "still", "seek", "list", "replit", "full", "crt"].forEach(function (id) { $(id).addEventListener("input", apply); });
   apply();
 
   function useFiles(list) {

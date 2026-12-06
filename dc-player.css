@@ -51,3 +51,18 @@
 .dcp-seek-end { right: 8px; top: 1px; }
 .dcp-seek-field:focus { outline: none; }
 .dcp-seek-field:focus-visible { box-shadow: 0 0 0 2px #e8f2ff; border-radius: 4px; }
+
+/* fullscreen (the "fullscreen" extra): the player centred on black, and its corner button */
+.dcp.dcp-is-full { background: #000; width: 100%; height: 100%; }
+.dcp .dcp-full { position: absolute; right: 6px; top: 6px; z-index: 2; width: 26px; height: 22px; padding: 0 !important; margin: 0 !important;
+  border: 1px solid rgba(255, 255, 255, .55) !important; border-radius: 3px; background: rgba(20, 30, 90, .55) !important; cursor: pointer;
+  opacity: 0; transition: opacity .2s; box-shadow: none !important; min-width: 0 !important;
+  /* four little corners, drawn */
+  background-image: linear-gradient(#fff, #fff), linear-gradient(#fff, #fff), linear-gradient(#fff, #fff), linear-gradient(#fff, #fff),
+    linear-gradient(#fff, #fff), linear-gradient(#fff, #fff), linear-gradient(#fff, #fff), linear-gradient(#fff, #fff) !important;
+  background-size: 6px 2px, 2px 6px, 6px 2px, 2px 6px, 6px 2px, 2px 6px, 6px 2px, 2px 6px !important;
+  background-position: 5px 4px, 5px 4px, 15px 4px, 19px 4px, 5px 16px, 5px 12px, 15px 16px, 19px 12px !important;
+  background-repeat: no-repeat !important; }
+.dcp:hover .dcp-full, .dcp:focus-within .dcp-full, .dcp-full:focus-visible { opacity: 1; }
+.dcp.dcp-is-full .dcp-full { opacity: 0; }
+.dcp.dcp-is-full:hover .dcp-full { opacity: .8; }

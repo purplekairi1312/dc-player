@@ -680,7 +680,7 @@ void main() {
   }
 
   function mount(root, opts) {
-    opts = Object.assign({ tracks: [], assets: "dc-player/assets/", disc: "label", showTitle: true, seek: false, trackList: false, repeatLit: false, crt: "", onBack: null, onChange: null }, opts || {});
+    opts = Object.assign({ tracks: [], assets: "dc-player/assets/", disc: "label", showTitle: true, seek: false, trackList: false, repeatLit: false, crt: "", fullscreen: false, onBack: null, onChange: null }, opts || {});
     const A = opts.assets.replace(/\/?$/, "/");
     const V = opts.version ? "?v=" + encodeURIComponent(opts.version) : "";
     root.classList.add("dcp", "stopped");
@@ -910,8 +910,15 @@ void main() {
     }, { passive: false });
 
     function fit() {
-      const s = root.clientWidth / 640;
+      // in fullscreen the player fits the screen both ways, centred; on the page, its width
+      const fs = isFull();
+      const titleH = title.hidden ? 0 : 31;              // the name under the screen, in BIOS pixels
+      const s = fs ? Math.min(root.clientWidth / 640, root.clientHeight / (480 + titleH)) : root.clientWidth / 640;
+      const top = fs ? Math.max(0, (root.clientHeight - (480 + titleH) * s) / 2) : 0;
       stage.style.transform = "scale(" + s + ")";
+      stage.style.left = fs ? ((root.clientWidth - 640 * s) / 2) + "px" : "";
+      stage.style.top = fs ? top + "px" : "";
+      spacer.style.marginTop = fs ? top + "px" : "";
       spacer.style.height = (480 * s) + "px";
       // with the TV on, the canvas has the screen's own pixels (the mask and the beams need them)
       const dpr = window.devicePixelRatio || 1;
@@ -1030,11 +1037,31 @@ void main() {
       else if (e.key === "Enter" || e.key === " ") { press(cursor); e.preventDefault(); }
     });
 
+    // fullscreen (an extra, off by default): a corner button over the screen, double-click, or F
+    function isFull() { return (document.fullscreenElement || document.webkitFullscreenElement) === root; }
+    function fullscreen(on) {
+      if (on === undefined) on = !isFull();
+      if (on && !isFull()) (root.requestFullscreen || root.webkitRequestFullscreen || function () {}).call(root);
+      else if (!on && isFull()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    }
+    const fullBtn = el("button", "dcp-full", root);
+    fullBtn.type = "button"; fullBtn.title = "fullscreen (F)"; fullBtn.setAttribute("aria-label", "fullscreen");
+    fullBtn.hidden = !opts.fullscreen || !(root.requestFullscreen || root.webkitRequestFullscreen);
+    fullBtn.addEventListener("click", (e) => { e.stopPropagation(); fullscreen(); root.focus({ preventScroll: true }); });
+    canvas.addEventListener("dblclick", () => { if (opts.fullscreen) fullscreen(); });
+    root.addEventListener("keydown", (e) => {
+      if (opts.fullscreen && (e.key === "f" || e.key === "F") && list.hidden) { fullscreen(); e.preventDefault(); }
+    });
+    ["fullscreenchange", "webkitfullscreenchange"].forEach(ev => document.addEventListener(ev, () => {
+      root.classList.toggle("dcp-is-full", isFull()); fit();
+    }));
+
     // change settings while it runs: setOptions({ disc: "label", showTitle: false })
     function setOptions(o) {
       Object.assign(opts, o || {});
       title.hidden = !opts.showTitle;
       seek.hidden = !opts.seek;
+      fullBtn.hidden = !opts.fullscreen || !(root.requestFullscreen || root.webkitRequestFullscreen);
       if (!opts.trackList) openList(false);
       showDisc();
       fit();
@@ -1050,7 +1077,7 @@ void main() {
     setTracks(opts.tracks);
     fit();
 
-    return { load, play, pause, stop, setTracks, setOptions, audio, get index() { return index; }, get tracks() { return tracks; }, root,
+    return { load, play, pause, stop, setTracks, setOptions, fullscreen, audio, get index() { return index; }, get tracks() { return tracks; }, root,
       get _scene() { return scene; } };      // for tests: step the scene by hand
   }
 

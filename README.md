@@ -79,6 +79,7 @@ The player fills the width of its element and keeps the console's 4:3 screen.
 | `seek` | `false` | the time bar |
 | `trackList` | `false` | BACK opens the track list |
 | `repeatLit` | `false` | the repeat button stays lit while repeat is on |
+| `fullscreen` | `false` | A fullscreen button in the screen's corner (double-click and F work too) |
 | `crt` | `""` | CRT filter: `"ntsc"`, `"ntsc-j"` or `"pal"` |
 | `onBack` | `null` | Something else for BACK to do (on the console it goes back to the main menu) |
 | `onChange` | `null` | Called with `(index, track)` when the track changes |
@@ -94,6 +95,7 @@ The player fills the width of its element and keeps the console's 4:3 screen.
 | `player.setOptions({...})` | Change options while it runs |
 | `player.audio` | The plain audio element, for anything else |
 | `player.index`, `player.tracks` | The current track and the list |
+| `player.fullscreen(on)` | Fullscreen on or off; with nothing, it switches |
 | `DCPlayer.screen(canvas, crt, look)` | The CRT filter on its own, for any picture: `tv.draw(picture)` once a frame. `look`: `{ lines, prog, flat }` (scanlines, progressive, no glass of its own, e.g. on a 3D model) |
 
 Add the class `still` to `player.root` to stop the motion.
