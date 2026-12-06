@@ -126,6 +126,7 @@
         <label class="row"><input id="seek" type="checkbox"> a time bar</label>
         <label class="row"><input id="list" type="checkbox"> BACK opens the track list</label>
         <label class="row"><input id="replit" type="checkbox"> repeat stays lit while on</label>
+        <label class="row"><input id="full" type="checkbox"> fullscreen button (or double-click, or F)</label>
         <select id="crt" aria-label="CRT filter">
           <option value="">CRT: off</option>
           <option value="ntsc">CRT: Sony KV-27S42 (NTSC)</option>
@@ -250,7 +251,7 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
   var $ = function (id) { return document.getElementById(id); };
   function settings() {
     return { disc: $("disc").value, showTitle: $("title").checked, width: +$("size").value, still: $("still").checked,
-             seek: $("seek").checked, trackList: $("list").checked, repeatLit: $("replit").checked, crt: $("crt").value };
+             seek: $("seek").checked, trackList: $("list").checked, repeatLit: $("replit").checked, fullscreen: $("full").checked, crt: $("crt").value };
   }
   function exampleHtml(s, forZip) {
     return [
@@ -266,7 +267,7 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
       '    assets: "dc-player/assets/",',
       '    disc: "' + s.disc + '",',
       '    showTitle: ' + s.showTitle + ','
-    ].concat(s.seek ? ['    seek: true,'] : [], s.trackList ? ['    trackList: true,'] : [], s.repeatLit ? ['    repeatLit: true,'] : [], s.crt ? ['    crt: "' + s.crt + '",'] : [], [
+    ].concat(s.seek ? ['    seek: true,'] : [], s.trackList ? ['    trackList: true,'] : [], s.repeatLit ? ['    repeatLit: true,'] : [], s.fullscreen ? ['    fullscreen: true,'] : [], s.crt ? ['    crt: "' + s.crt + '",'] : [], [
       '    tracks: [',
       '      { title: "first track", src: "music/first.mp3", cover: "music/first.jpg" },',
       '      { title: "second track", src: "music/second.mp3" }',
@@ -280,10 +281,10 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
     $("size-val").textContent = s.width;
     $("wrap").style.maxWidth = s.width + "px";
     player.root.classList.toggle("still", s.still);
-    player.setOptions({ disc: s.disc, showTitle: s.showTitle, seek: s.seek, trackList: s.trackList, repeatLit: s.repeatLit, crt: s.crt });
+    player.setOptions({ disc: s.disc, showTitle: s.showTitle, seek: s.seek, trackList: s.trackList, repeatLit: s.repeatLit, fullscreen: s.fullscreen, crt: s.crt });
     $("code").value = exampleHtml(s, false);
   }
-  ["disc", "size", "title", "still", "seek", "list", "replit", "crt"].forEach(function (id) { $(id).addEventListener("input", apply); });
+  ["disc", "size", "title", "still", "seek", "list", "replit", "full", "crt"].forEach(function (id) { $(id).addEventListener("input", apply); });
   apply();
 
   function useFiles(list) {
