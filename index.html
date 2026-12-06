@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dc-player: the Dreamcast CD player for your web page</title>
 <meta name="description" content="The Dreamcast BIOS CD player, drawn from the console's own 3D scene, for playing your music on a web page.">
-<link rel="stylesheet" href="dc-player.css?v=14">
+<link rel="stylesheet" href="dc-player.css?v=15">
 <style>
   :root { --sky: #afd3d6; --blue: #4161bf; --ink: #e8eef8; --dim: #a9b8dc; --panel: #18214a; --line: #34458c; --code: #0d1330; }
   * { box-sizing: border-box; }
@@ -231,7 +231,7 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
   </div>
 </footer>
 
-<script src="dc-player.js?v=14"></script>
+<script src="dc-player.js?v=15"></script>
 <script>
 (function () {
   "use strict";
@@ -245,7 +245,7 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
   // Track 2: dolphin sanctuary by purplekairi1312. It is kept scrambled and only unscrambled
   // in memory, so there is no audio file to save here. Please buy it if you like it.
   var demo = { title: "dolphin sanctuary", src: "about:blank", cover: "demo/dolphin-sanctuary.jpg" };
-  var player = DCPlayer.mount(document.getElementById("player"), { assets: "assets/", version: "14",
+  var player = DCPlayer.mount(document.getElementById("player"), { assets: "assets/", version: "15",
     tracks: [{ title: "boot.FPD", src: "demo/boot.mp3" }, demo] });
   // The track is unscrambled by a service worker (sw.js), which serves it at a normal address:
   // some hosts (sourcehut pages) only allow audio from real addresses. Without service workers,

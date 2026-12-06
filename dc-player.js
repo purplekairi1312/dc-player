@@ -41,11 +41,12 @@
 
   const VS = `#version 300 es
 in vec3 pos; in vec4 base; in vec4 offs; in vec2 uv;
+uniform float halfW;                         // half the picture's width in BIOS pixels: 320, or more in widescreen
 out vec4 vbase; out vec4 voffs; out vec2 vuv;
 flat out vec4 fbase; flat out vec4 foffs;     // flat shading: the triangle's last vertex
 void main() {
   float w = 1.0 / pos.z;                       // pos.z holds 1/w, as on the PowerVR
-  vec2 ndc = vec2(pos.x / 320.0 - 1.0, 1.0 - pos.y / 240.0);
+  vec2 ndc = vec2((pos.x - 320.0) / halfW, 1.0 - pos.y / 240.0);
   vbase = base; voffs = offs; vuv = uv; fbase = base; foffs = offs;
   float d = log2(1.0 + max(100000.0 * pos.z, -0.999999)) / 34.0;   // nearer wins (GEQUAL)
   gl_Position = vec4(ndc * w, d * w, w);
@@ -96,7 +97,8 @@ void main() {
     gl.linkProgram(prog); gl.useProgram(prog);
     const vao = gl.createVertexArray();
     const U = {};
-    for (const n of ["textured", "shad", "useAlpha", "ignoreTexA", "offset", "alphaTest", "flatShade"]) U[n] = gl.getUniformLocation(prog, n);
+    for (const n of ["textured", "shad", "useAlpha", "ignoreTexA", "offset", "alphaTest", "flatShade", "halfW"]) U[n] = gl.getUniformLocation(prog, n);
+    let SW = 640;   // the picture's width in BIOS pixels: 640, wider for widescreen fullscreen
     const SRC = [gl.ZERO, gl.ONE, gl.DST_COLOR, gl.ONE_MINUS_DST_COLOR, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.DST_ALPHA, gl.ONE_MINUS_DST_ALPHA];
     const DST = [gl.ZERO, gl.ONE, gl.SRC_COLOR, gl.ONE_MINUS_SRC_COLOR, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.DST_ALPHA, gl.ONE_MINUS_DST_ALPHA];
 
@@ -190,6 +192,19 @@ void main() {
       const o = S.objects[key];
       o.R = o.matrix.slice(0, 3).map(r => r.slice(0, 3)); o.T = o.matrix.slice(0, 3).map(r => r[3]);
       if (o.rule && o.rule.ripple) o.base = o.points.map(p => p.slice());
+      o.orig = o.points.map(p => p.slice()); if (o.base) o.base0 = o.base.map(p => p.slice());
+      // the background: the water (the ripple plane) and the sky (turning slowly); not the disc, which turns with the camera
+      o.big = !!(o.rule && !o.rule.varies && o.rule.camRate === 0 && o.points.length > 100);
+    }
+    function setWidth(w) {   // widescreen: a wider camera, and the background grown to fill it
+      SW = Math.max(640, Math.round(w));
+      const extra = SW / 640 - 1;
+      for (const key in S.objects) {
+        const o = S.objects[key]; if (!o.big) continue;
+        const g = 1 + extra * (o.rule.ripple ? 2.4 : 1.3);   // the water is the narrower one: it grows more
+        o.points = o.orig.map(([x, y, z]) => [x * g, y * g, z]);
+        if (o.base0) o.base = o.base0.map(([x, y, z]) => [x * g, y * g, z]);
+      }
     }
     for (const p of S.polys) if (p.pcw.texture && p.tex) texture(p.tex, p.tsp);
     for (const rec of BT.lit.concat([BT.unlit])) for (const t of rec.tris) if (t.pcw.texture && t.tex) texture(t.tex, t.tsp);
@@ -370,7 +385,7 @@ void main() {
       lightFaces();
       gl.bindFramebuffer(gl.FRAMEBUFFER, target || null);
       gl.useProgram(prog); gl.bindVertexArray(vao); gl.activeTexture(gl.TEXTURE0);
-      gl.viewport(0, 0, 640, 480);
+      gl.viewport(0, 0, SW, 480); gl.uniform1f(U.halfW, SW / 2);
       gl.depthMask(true); gl.disable(gl.BLEND);
       gl.clearColor(0, 0, 0, 1); gl.clearDepth(0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.GEQUAL);
@@ -414,7 +429,7 @@ void main() {
       // one console frame (1/60 s)
       step() { NOW++; stepDisc(); },
       get now() { return NOW; },
-      setMode, draw, gl,
+      setMode, draw, gl, setWidth, get width() { return SW; },
       setSwap(s) { swap = s || {}; },
       get ready() { return loading === 0; },
       labelTex: S.labelTex || null
@@ -594,11 +609,18 @@ void main() {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
       return { tex, fb, w, h };
     };
-    const scene = target(640, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE);
-    const depth = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, 640, 480);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fb); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    // the console's frame: 640x480, or wider in widescreen fullscreen (resize())
+    let SW = 640, scene = null, depth = null;
+    function frameTarget(w) {
+      if (scene) { gl.deleteTexture(scene.tex); gl.deleteFramebuffer(scene.fb); gl.deleteRenderbuffer(depth); }
+      scene = target(w, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE);
+      depth = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, 480);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fb); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    }
+    frameTarget(640);
     let comp = null, rgb = null;
+    function drop(t) { if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); } }
     function pass(p, out, inputs, set) {
       gl.useProgram(p);
       gl.bindFramebuffer(gl.FRAMEBUFFER, out ? out.fb : null);
@@ -607,8 +629,15 @@ void main() {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
     return {
-      target: scene.fb,
+      get target() { return scene.fb; },
       rate: mode => (TV[mode] || TV.ntsc).rate,
+      // widescreen: the frame w BIOS pixels wide (the signal and the tube follow)
+      resize(w) {
+        w = Math.max(640, Math.round(w)); if (w === SW) return;
+        SW = w; frameTarget(w);
+        if (comp) { drop(comp.sig); drop(comp.yc); drop(comp.pic); comp = null; }
+        drop(rgb); rgb = null;
+      },
       // any picture (a canvas or image) as the console's frame, instead of the scene
       upload(src) {
         gl.bindTexture(gl.TEXTURE_2D, scene.tex);
@@ -625,13 +654,13 @@ void main() {
         gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(false);
         let pic, W;
         if (tv.cable === "rgb") {
-          W = 640; rgb = rgb || target(640, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE, true);
+          W = SW; rgb = rgb || target(W, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE, true);
           const common = u => { gl.uniform1f(u("frame"), frame % 2); gl.uniform1f(u("W"), W); };
           gl.viewport(0, 0, W, 480);
           pass(P.rgb, rgb, [["src", scene.tex]], common);
           pic = rgb;
         } else {
-          W = 754;
+          W = Math.round(754 * SW / 640);   // 754 samples for the console's 640 pixels
           comp = comp || { sig: target(W, 480, gl.RED, gl.R32F, gl.FLOAT), yc: target(W, 480, gl.RG, gl.RG32F, gl.FLOAT),
                            pic: target(W, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE, true) };
           const common = u => { gl.uniform1f(u("frame"), frame % 2); gl.uniform1f(u("W"), W); };
@@ -647,7 +676,7 @@ void main() {
           gl.uniform1f(u("frame"), frame % 2); gl.uniform1f(u("W"), W);
           gl.uniform2f(u("size"), w, h); gl.uniform2f(u("curve"), tv.curve[0], tv.curve[1]);
           gl.uniform1i(u("field"), frame % 2); gl.uniform1i(u("slot"), tv.mask === "slot" ? 1 : 0);
-          gl.uniform1i(u("wires"), look.flat ? 0 : tv.wires); gl.uniform1f(u("triads"), tv.triads); gl.uniform3fv(u("white"), tv.white);
+          gl.uniform1i(u("wires"), look.flat ? 0 : tv.wires); gl.uniform1f(u("triads"), tv.triads * SW / 640); gl.uniform3fv(u("white"), tv.white);
           gl.uniform1f(u("lines"), look.lines || 480); gl.uniform1i(u("prog"), look.prog ? 1 : 0); gl.uniform1i(u("flatGlass"), look.flat ? 1 : 0);
         });
         gl.activeTexture(gl.TEXTURE0);
@@ -786,6 +815,7 @@ void main() {
       scene.setMode(mode === "paused" ? "playing" : mode, true);
       if (mode === "paused") scene.setMode("paused", true);
       showDisc();
+      fit();   // the camera's width, in case fullscreen is already on
       run();
     }).catch(() => {
       note.textContent = "The scene isn't here yet: make it from your BIOS with extract/ (see the README).";
@@ -798,6 +828,7 @@ void main() {
       if (!tvMode() || !scene || crtFailed) return null;
       if (!crt) {
         try { crt = createCRT(scene.gl); } catch (e) { crt = null; }
+        if (crt) crt.resize(scene.width || 640);   // widescreen, when it's already on
         if (!crt) { crtFailed = true; fit(); }   // no CRT here: back to the plain picture's size
       }
       return crt;
@@ -920,9 +951,17 @@ void main() {
       stage.style.top = fs ? top + "px" : "";
       spacer.style.marginTop = fs ? top + "px" : "";
       spacer.style.height = (480 * s) + "px";
+      // widescreen in fullscreen: on a screen wider than 4:3 the scene is drawn wider (up to 21:9),
+      // around the console's 640x480 in the middle, instead of bars at the sides
+      const SWb = fs ? Math.max(640, Math.min(1138, Math.floor(root.clientWidth / s))) : 640;
+      canvas.style.width = SWb > 640 ? SWb + "px" : "";
+      canvas.style.left = SWb > 640 ? -(SWb - 640) / 2 + "px" : "";
+      if (scene && scene.setWidth && scene.width !== SWb) scene.setWidth(SWb);
+      if (crt) crt.resize(SWb);
       // with the TV on, the canvas has the screen's own pixels (the mask and the beams need them)
       const dpr = window.devicePixelRatio || 1;
-      const w = tvMode() && !crtFailed ? Math.min(2560, Math.round(640 * s * dpr)) : 640, h = Math.round(w * 3 / 4);
+      const tvOn = tvMode() && !crtFailed;
+      const w = tvOn ? Math.min(3840, Math.round(SWb * s * dpr)) : SWb, h = tvOn ? Math.round(w * 480 / SWb) : 480;
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
       titleImg.style.height = (25 * s) + "px";            // the font's 24 px rows, at the player's scale
       titleImg.style.width = (titleImg.width * s) + "px";
