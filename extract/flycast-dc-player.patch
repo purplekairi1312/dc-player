@@ -1,0 +1,216 @@
+dc-player's changes to Flycast 2.7 (https://github.com/flyinghead/flycast, tag v2.7).
+They follow Flycast's licence, GPL-2.0. Apply with: git apply flycast-dc-player.patch
+
+- FLYCAST_SCENE_DUMP=<folder>: every frame's PowerVR scene, as the BIOS sent it, into <folder>/<frame>.bin
+- FLYCAST_INPUT_SCRIPT=<file>: lines "<frame> <button>" press controller buttons; "<frame> QUIT" ends the run
+- FLYCAST_FTRV_LOG=<file>, FLYCAST_FTRV_FRAMES=a-b[,c-d...]: log the SH-4's FTRV transforms (interpreter only)
+- FLYCAST_RAM_DUMP=<frame>:<file>: the 16 MB of main RAM at that frame (to read the BIOS's code)
+
+diff --git a/core/hw/sh4/interpr/sh4_fpu.cpp b/core/hw/sh4/interpr/sh4_fpu.cpp
+index 46eefc6..21199b1 100644
+--- a/core/hw/sh4/interpr/sh4_fpu.cpp
++++ b/core/hw/sh4/interpr/sh4_fpu.cpp
+@@ -1,3 +1,6 @@
++#include <cstdio>
++#include <cstring>
++#include <cstdlib>
+ #include "types.h"
+ #include <cmath>
+ 
+@@ -566,9 +569,42 @@ sh4op(i1111_nnnn_mmmm_1110)
+ }
+ 
+ 
++// ---- FTRV log (dc-player): the BIOS's own 3D transforms. While dcpFtrvOn, each FTRV writes
++// "V" + frame + pc + 4 floats in + 4 floats out, and "M" + frame + 16 floats when the matrix changed.
++u32 dcpFrame;
++bool dcpFtrvOn;
++static FILE *dcpFtrvFile;
++static float dcpLastMatrix[16];
++static void dcpFtrvLog(Sh4Context *ctx, u32 n, const float in[4])
++{
++	if (dcpFtrvFile == nullptr) {
++		const char *path = getenv("FLYCAST_FTRV_LOG");
++		if (path == nullptr || (dcpFtrvFile = fopen(path, "wb")) == nullptr) {
++			dcpFtrvOn = false;
++			return;
++		}
++	}
++	if (memcmp(dcpLastMatrix, ctx->xf, sizeof(dcpLastMatrix)) != 0) {
++		memcpy(dcpLastMatrix, ctx->xf, sizeof(dcpLastMatrix));
++		fputc('M', dcpFtrvFile);
++		fwrite(&dcpFrame, 4, 1, dcpFtrvFile);
++		fwrite(ctx->xf, 4, 16, dcpFtrvFile);
++	}
++	fputc('V', dcpFtrvFile);
++	fwrite(&dcpFrame, 4, 1, dcpFtrvFile);
++	u32 pc = ctx->pc;
++	fwrite(&pc, 4, 1, dcpFtrvFile);
++	fwrite(in, 4, 4, dcpFtrvFile);
++	fwrite(&ctx->fr[n], 4, 4, dcpFtrvFile);
++}
++
+ //ftrv xmtrx,<FV_N>
+ sh4op(i1111_nn01_1111_1101)
+ {
++	float dcpIn[4];
++	if (dcpFtrvOn)
++		memcpy(dcpIn, &ctx->fr[GetN(op) & 0xC], sizeof(dcpIn));
++	struct DcpAfter { Sh4Context *c; u32 n; float *in; ~DcpAfter() { if (dcpFtrvOn) dcpFtrvLog(c, n, in); } } dcpAfter { ctx, GetN(op) & 0xC, dcpIn };
+ 	/*
+ 	XF[0] XF[4] XF[8] XF[12]    FR[n]      FR[n]
+ 	XF[1] XF[5] XF[9] XF[13]  *	FR[n+1] -> FR[n+1]
+diff --git a/core/rend/gles/gles.cpp b/core/rend/gles/gles.cpp
+index aaecb6c..999a5d6 100644
+--- a/core/rend/gles/gles.cpp
++++ b/core/rend/gles/gles.cpp
+@@ -2,6 +2,7 @@
+ #include "gles.h"
+ #include "quad.h"
+ #include "hw/pvr/ta.h"
++#include "hw/sh4/sh4_mem.h"
+ #ifndef LIBRETRO
+ #include "ui/gui.h"
+ #else
+@@ -1059,6 +1060,133 @@ void OpenGLRenderer::drawOSD()
+ #endif
+ }
+ 
++// ---- scene dump (dc-player): with FLYCAST_SCENE_DUMP=<folder>, every frame's PowerVR scene,
++// as the game/BIOS sent it, goes into <folder>/<frame>.bin. Format (little endian):
++//   "DCSF" u32 version(1) u32 frame u32 nverts nidx nop npt ntr npasses nsorted
++//   verts: f32 x y z, u8 col[4], u8 spc[4], f32 u v              (28 bytes each)
++//   idx: u32 each
++//   polys op, pt, tr: u32 first count tsp tcw pcw isp texhash tileclip   (32 bytes each)
++//   passes: u32 autosort op_count pt_count tr_count sorted_tr_count       (20 bytes each)
++//   sorted: u32 polyIndex first count
++extern u32 kcode[4];
++extern u32 dcpFrame;
++extern bool dcpFtrvOn;
++
++// FLYCAST_FTRV_FRAMES="first-last[,first-last...]": the frames whose FTRV calls are logged (see sh4_fpu.cpp)
++static void ftrvWindow(u32 frame)
++{
++	static std::vector<std::pair<int, int>> ranges;
++	static bool parsed;
++	if (!parsed) {
++		parsed = true;
++		const char *r = getenv("FLYCAST_FTRV_FRAMES");
++		int first, last, used;
++		while (r != nullptr && sscanf(r, "%d-%d%n", &first, &last, &used) == 2) {
++			ranges.emplace_back(first, last);
++			r += used;
++			if (*r != ',')
++				break;
++			r++;
++		}
++	}
++	dcpFrame = frame;
++	dcpFtrvOn = false;
++	for (const auto& w : ranges)
++		if ((int)frame >= w.first && (int)frame <= w.second)
++			dcpFtrvOn = true;
++}
++
++// ---- input script (dc-player): with FLYCAST_INPUT_SCRIPT=<file>, lines "<frame> <button>" hold that
++// controller button for 6 frames (A B X Y START UP DOWN LEFT RIGHT); "<frame> QUIT" ends the emulator.
++static void inputScript(u32 frame)
++{
++	static std::vector<std::pair<u32, std::string>> events;
++	static bool loaded;
++	if (!loaded) {
++		loaded = true;
++		const char *path = getenv("FLYCAST_INPUT_SCRIPT");
++		if (path != nullptr) {
++			FILE *f = fopen(path, "r");
++			char name[32];
++			u32 at;
++			while (f != nullptr && fscanf(f, "%u %31s", &at, name) == 2)
++				events.emplace_back(at, name);
++			if (f != nullptr)
++				fclose(f);
++			fprintf(stderr, "dc-player input script: %s, %d events\n", path, (int)events.size());
++		}
++	}
++	static const std::pair<const char *, u32> keys[] = {
++		{ "A", 1 << 2 }, { "B", 1 << 1 }, { "X", 1 << 10 }, { "Y", 1 << 9 }, { "START", 1 << 3 },
++		{ "UP", 1 << 4 }, { "DOWN", 1 << 5 }, { "LEFT", 1 << 6 }, { "RIGHT", 1 << 7 } };
++	for (const auto& ev : events) {
++		if (ev.second == "QUIT") {
++			if (frame == ev.first)
++				exit(0);
++			continue;
++		}
++		for (const auto& k : keys)
++			if (ev.second == k.first) {
++				if (frame == ev.first)
++					kcode[0] &= ~k.second;        // pressed
++				else if (frame == ev.first + 6)
++					kcode[0] |= k.second;         // released
++			}
++	}
++}
++
++static void sceneDump(TA_context* ctx)
++{
++	static const char *dir = getenv("FLYCAST_SCENE_DUMP");
++	static u32 frame;
++	if (ctx->rend.isRTT)
++		return;
++	inputScript(frame);
++	ftrvWindow(frame);
++	// FLYCAST_RAM_DUMP="<frame>:<file>": main RAM (where the BIOS runs its code from) at that frame
++	static const char *ramDump = getenv("FLYCAST_RAM_DUMP");
++	if (ramDump != nullptr && (u32)atoi(ramDump) == frame && strchr(ramDump, ':') != nullptr) {
++		FILE *rf = fopen(strchr(ramDump, ':') + 1, "wb");
++		if (rf != nullptr) {
++			fwrite(&mem_b[0], 1, 16 * 1024 * 1024, rf);       // the Dreamcast's 16 MB
++			fclose(rf);
++		}
++	}
++	if (dir == nullptr) {
++		frame++;
++		return;
++	}
++	char path[1024];
++	snprintf(path, sizeof(path), "%s/%06u.bin", dir, frame);
++	FILE *f = fopen(path, "wb");
++	if (f == nullptr)
++		return;
++	rend_context& r = ctx->rend;
++	auto w32 = [f](u32 v) { fwrite(&v, 4, 1, f); };
++	fwrite("DCSF", 4, 1, f);
++	w32(1); w32(frame++);
++	w32((u32)r.verts.size()); w32((u32)r.idx.size());
++	w32((u32)r.global_param_op.size()); w32((u32)r.global_param_pt.size()); w32((u32)r.global_param_tr.size());
++	w32((u32)r.render_passes.size()); w32((u32)r.sortedTriangles.size());
++	for (const Vertex& v : r.verts) {
++		fwrite(&v.x, 4, 3, f); fwrite(v.col, 1, 4, f); fwrite(v.spc, 1, 4, f); fwrite(&v.u, 4, 2, f);
++	}
++	if (!r.idx.empty())
++		fwrite(r.idx.data(), 4, r.idx.size(), f);
++	for (const std::vector<PolyParam>* list : { &r.global_param_op, &r.global_param_pt, &r.global_param_tr })
++		for (const PolyParam& p : *list) {
++			w32(p.first); w32(p.count); w32(p.tsp.full); w32(p.tcw.full); w32(p.pcw.full); w32(p.isp.full);
++			w32(p.texture != nullptr ? p.texture->texture_hash : 0); w32(p.tileclip);
++		}
++	for (const RenderPass& rp : r.render_passes) {
++		w32(rp.autosort); w32(rp.op_count); w32(rp.pt_count); w32(rp.tr_count); w32(rp.sorted_tr_count);
++	}
++	for (const SortedTriangle& t : r.sortedTriangles) {
++		w32(t.polyIndex); w32(t.first); w32(t.count);
++	}
++	fclose(f);
++}
++
+ void OpenGLRenderer::Process(TA_context* ctx)
+ {
+ 	if (gl.gl_major < 3 && settings.platform.isNaomi2())
+@@ -1081,6 +1209,7 @@ void OpenGLRenderer::Process(TA_context* ctx)
+ 	if (!ctx->rend.isRTT && ctx->rend.swapInterval > 0)
+ 		GraphicsContext::Instance()->setSwapInterval(ctx->rend.swapInterval);
+ 	ta_parse(ctx, gl.prim_restart_fixed_supported || gl.prim_restart_supported);
++	sceneDump(ctx);
+ }
+ 
+ static void upload_vertex_indices()
