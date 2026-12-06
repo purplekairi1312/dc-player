@@ -16,7 +16,7 @@
 //     seek: true,                     // a time bar under the screen: see and change the position
 //     trackList: true,                // BACK opens a list of the tracks over the screen
 //     repeatLit: true,                // the repeat button stays lit while repeat is on
-//     crt: "ntsc",                    // a TV of the time: "ntsc" (Sony KV-27S42), "ntsc-j" (Sony KV-21SP1), "pal" (Philips 28PT5105)
+//     crt: "ntsc",                    // CRT filter: "ntsc", "ntsc-j" or "pal"
 //     onBack: function () {}          // or: your own thing for BACK to do
 //   });
 //   player.load(2); player.play(); player.pause(); player.stop();
