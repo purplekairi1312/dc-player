@@ -523,17 +523,18 @@ void main() {                     // the colour: demodulated with the I (1.3 MHz
 uniform sampler2D src;
 void main() { o = vec4(texture(src, gl_FragCoord.xy / vec2(W, 480.0)).rgb, 1.0); }   // RGB SCART: the picture as sent`;
     const TUBE = HEAD + `
-uniform sampler2D pic; uniform vec2 size, curve; uniform int field, slot, wires; uniform float triads; uniform vec3 white;
+uniform sampler2D pic; uniform vec2 size, curve; uniform int field, slot, wires, prog, flatGlass; uniform float triads, lines; uniform vec3 white;
 vec3 lin(vec3 c) { return pow(c, vec3(2.4)); }          // the tube's gamma (spec: about 2.4)
-vec3 beams(float u, float yl, float fld) {              // one field's two nearest scanlines at frame line yl
-  float base = floor((yl - fld) / 2.0) * 2.0 + fld;
+vec3 beams(float u, float yl, float fld) {              // one field's two nearest scanlines at line yl
+  float step = prog == 1 ? 1.0 : 2.0;                   // progressive: every line in every field
+  float base = prog == 1 ? floor(yl) : floor((yl - fld) / 2.0) * 2.0 + fld;
   vec3 acc = vec3(0.0);
   for (int i = 0; i < 2; i++) {
-    float L = base + 2.0 * float(i);
-    if (L < 0.0 || L > 479.0) continue;
-    vec3 c = lin(texture(pic, vec2(u, (479.0 - L + 0.5) / 480.0)).rgb);
+    float L = base + step * float(i);
+    if (L < 0.0 || L > lines - 1.0) continue;
+    vec3 c = lin(texture(pic, vec2(u, (lines - 1.0 - L + 0.5) / lines)).rgb);
     float sig = mix(0.30, 0.50, sqrt(dot(c, vec3(0.3, 0.6, 0.1))));   // brighter beams are wider (estimate)
-    float d = (yl - L) / 2.0;
+    float d = (yl - L) / step;
     acc += c * exp(-0.5 * d * d / (sig * sig)) / (sig * 2.5066);
   }
   return acc;
@@ -547,13 +548,16 @@ float cover(float a, float b, float s, float w) {
 void main() {
   vec2 p = gl_FragCoord.xy / size;
   vec2 c = p * 2.0 - 1.0;
-  c.x *= 1.0 + curve.x * c.y * c.y;                     // the glass: a Trinitron is curved left to right only,
-  c.y *= 1.0 + curve.y * c.x * c.x;                     // so its top and bottom bow and its sides stay straight
-  c *= 0.95;                                            // overscan: a TV hides the picture's edges (estimate: 5%)
+  if (flatGlass == 0) {                                 // (flat: the glass is drawn elsewhere, e.g. on a 3D model)
+    c.x *= 1.0 + curve.x * c.y * c.y;                   // the glass: a Trinitron is curved left to right only,
+    c.y *= 1.0 + curve.y * c.x * c.x;                   // so its top and bottom bow and its sides stay straight
+    c *= 0.95;                                          // overscan: a TV hides the picture's edges (estimate: 5%)
+  }
   if (abs(c.x) > 1.0 || abs(c.y) > 1.0) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
   vec2 t = c * 0.5 + 0.5;
-  float yl = (1.0 - t.y) * 480.0 - 0.5, f = float(field);
-  vec3 col = (beams(t.x, yl, f) + 0.35 * beams(t.x, yl, 1.0 - f)) / 1.35;   // this field, the last one fading (estimate)
+  float yl = (1.0 - t.y) * lines - 0.5, f = float(field);
+  vec3 col = prog == 1 ? beams(t.x, yl, 0.0)
+    : (beams(t.x, yl, f) + 0.35 * beams(t.x, yl, 1.0 - f)) / 1.35;   // this field, the last one fading (estimate)
   col += 0.04 * lin(textureLod(pic, t, 3.0).rgb);       // light scattered in the glass (estimate)
   // the mask by its geometry, averaged over each screen pixel (so it stays right at any size)
   float px = triads / size.x;                            // one screen pixel, in triads
@@ -605,8 +609,17 @@ void main() {
     return {
       target: scene.fb,
       rate: mode => (TV[mode] || TV.ntsc).rate,
+      // any picture (a canvas or image) as the console's frame, instead of the scene
+      upload(src) {
+        gl.bindTexture(gl.TEXTURE_2D, scene.tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+      },
       // draw the TV picture of the console's frame onto the page's canvas
-      render(mode, frame, w, h) {
+      // look: { lines: 480, prog: false, flat: false } (the console's 480i on a whole tube)
+      render(mode, frame, w, h, look) {
+        look = look || {};
         const tv = TV[mode] || TV.ntsc;
         gl.bindVertexArray(vao);
         gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(false);
@@ -634,7 +647,8 @@ void main() {
           gl.uniform1f(u("frame"), frame % 2); gl.uniform1f(u("W"), W);
           gl.uniform2f(u("size"), w, h); gl.uniform2f(u("curve"), tv.curve[0], tv.curve[1]);
           gl.uniform1i(u("field"), frame % 2); gl.uniform1i(u("slot"), tv.mask === "slot" ? 1 : 0);
-          gl.uniform1i(u("wires"), tv.wires); gl.uniform1f(u("triads"), tv.triads); gl.uniform3fv(u("white"), tv.white);
+          gl.uniform1i(u("wires"), look.flat ? 0 : tv.wires); gl.uniform1f(u("triads"), tv.triads); gl.uniform3fv(u("white"), tv.white);
+          gl.uniform1f(u("lines"), look.lines || 480); gl.uniform1i(u("prog"), look.prog ? 1 : 0); gl.uniform1i(u("flatGlass"), look.flat ? 1 : 0);
         });
         gl.activeTexture(gl.TEXTURE0);
       }
@@ -782,7 +796,10 @@ void main() {
     const tvMode = () => ["ntsc", "ntsc-j", "pal"].indexOf(opts.crt) >= 0 ? opts.crt : "";
     function tv() {
       if (!tvMode() || !scene || crtFailed) return null;
-      if (!crt) { try { crt = createCRT(scene.gl); } catch (e) { crt = null; } if (!crt) crtFailed = true; }
+      if (!crt) {
+        try { crt = createCRT(scene.gl); } catch (e) { crt = null; }
+        if (!crt) { crtFailed = true; fit(); }   // no CRT here: back to the plain picture's size
+      }
       return crt;
     }
     // 60 console frames a second (50 on a PAL TV), whatever the screen's refresh rate
@@ -1037,5 +1054,22 @@ void main() {
       get _scene() { return scene; } };      // for tests: step the scene by hand
   }
 
-  window.DCPlayer = { mount };
+  // the CRT filter on its own, for any picture: const tv = DCPlayer.screen(canvas, "ntsc");
+  // then tv.draw(picture) once a frame (tv.rate frames a second). null without WebGL 2.
+  // look (optional): { lines: scanlines (480), prog: true for progressive, flat: true for no
+  // curved glass, overscan or wires (when the glass is drawn elsewhere, like a 3D model) }
+  function screen(canvas, mode, look) {
+    const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: false });
+    if (!gl) return null;
+    let crt = null;
+    try { crt = createCRT(gl); } catch (e) { crt = null; }
+    if (!crt) return null;
+    let frame = 0;
+    return {
+      rate: crt.rate(mode),
+      draw(src) { crt.upload(src); crt.render(mode, frame++, canvas.width, canvas.height, look); }
+    };
+  }
+
+  window.DCPlayer = { mount, screen };
 })();
