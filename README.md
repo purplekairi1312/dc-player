@@ -94,6 +94,7 @@ The player fills the width of its element and keeps the console's 4:3 screen.
 | `player.setOptions({...})` | Change options while it runs |
 | `player.audio` | The plain audio element, for anything else |
 | `player.index`, `player.tracks` | The current track and the list |
+| `DCPlayer.screen(canvas, crt, look)` | The CRT filter on its own, for any picture: `tv.draw(picture)` once a frame. `look`: `{ lines, prog, flat }` (scanlines, progressive, no glass of its own, e.g. on a 3D model) |
 
 Add the class `still` to `player.root` to stop the motion.
 
