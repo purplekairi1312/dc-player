@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dc-player: the Dreamcast CD player for your web page</title>
 <meta name="description" content="The Dreamcast BIOS CD player, drawn from the console's own 3D scene, for playing your music on a web page.">
-<link rel="stylesheet" href="dc-player.css?v=11">
+<link rel="stylesheet" href="dc-player.css?v=12">
 <style>
   :root { --sky: #afd3d6; --blue: #4161bf; --ink: #e8eef8; --dim: #a9b8dc; --panel: #18214a; --line: #34458c; --code: #0d1330; }
   * { box-sizing: border-box; }
@@ -126,11 +126,11 @@
         <label class="row"><input id="seek" type="checkbox" checked> a time bar</label>
         <label class="row"><input id="list" type="checkbox" checked> BACK opens the track list</label>
         <label class="row"><input id="replit" type="checkbox" checked> repeat stays lit while on</label>
-        <select id="crt" aria-label="TV picture">
-          <option value="">TV: off</option>
-          <option value="ntsc">TV: Sony KV-27S42 (US, 1999)</option>
-          <option value="ntsc-j">TV: Sony KV-21SP1 (Japan, 1998)</option>
-          <option value="pal">TV: Philips 28PT5105 (Europe, 1999)</option>
+        <select id="crt" aria-label="CRT filter">
+          <option value="">CRT: off</option>
+          <option value="ntsc">CRT: Sony KV-27S42 (NTSC)</option>
+          <option value="ntsc-j">CRT: Sony KV-21SP1 (NTSC-J)</option>
+          <option value="pal">CRT: Philips 28PT5105 (PAL)</option>
         </select>
         <label class="row"><input id="still" type="checkbox"> no motion</label>
         <label>Play your own music in it</label>
@@ -156,7 +156,7 @@
       <li>A time bar under the buttons</li>
       <li>A track list, opened with BACK</li>
       <li>The repeat button staying lit while repeat is on</li>
-      <li>The picture on a TV of the Dreamcast's time and region, with the cable most people used there: a Sony KV-27S42 (US, composite), a Sony KV-21SP1 (Japan, composite) or a Philips 28PT5105 (Europe, RGB SCART)</li>
+      <li>A CRT filter: Sony KV-27S42 (NTSC, composite), Sony KV-21SP1 (NTSC-J, composite) or Philips 28PT5105 (PAL, RGB SCART)</li>
     </ul>
     <p class="dim">The time bar and track list use the Settings screen's rows. Their text and the track name are in the BIOS's own font.</p>
   </section>
@@ -184,7 +184,7 @@
       <tr><td><code>seek</code></td><td><code>false</code></td><td>the time bar</td></tr>
       <tr><td><code>trackList</code></td><td><code>false</code></td><td>BACK opens the track list</td></tr>
       <tr><td><code>repeatLit</code></td><td><code>false</code></td><td>the repeat button stays lit while repeat is on</td></tr>
-      <tr><td><code>crt</code></td><td><code>""</code></td><td>The picture on a TV of the time: <code>"ntsc"</code> (Sony KV-27S42), <code>"ntsc-j"</code> (Sony KV-21SP1) or <code>"pal"</code> (Philips 28PT5105)</td></tr>
+      <tr><td><code>crt</code></td><td><code>""</code></td><td>CRT filter: <code>"ntsc"</code>, <code>"ntsc-j"</code> or <code>"pal"</code></td></tr>
       <tr><td><code>onBack</code></td><td><code>null</code></td><td>Something else for BACK to do (on the console it goes back to the main menu)</td></tr>
       <tr><td><code>onChange</code></td><td><code>null</code></td><td>Called with <code>(index, track)</code> when the track changes</td></tr>
       <tr><td><code>version</code></td><td><code>""</code></td><td>Added to the scene's addresses, so a new one loads fresh</td></tr>
@@ -230,7 +230,7 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
   </div>
 </footer>
 
-<script src="dc-player.js?v=11"></script>
+<script src="dc-player.js?v=12"></script>
 <script>
 (function () {
   "use strict";
@@ -244,7 +244,7 @@ python3 extract/extract.py --bios ~/bios --flycast flycast-dc-player/build/flyca
   // Track 2: dolphin sanctuary by purplekairi1312. It is kept scrambled and only unscrambled
   // in memory, so there is no audio file to save here. Please buy it if you like it.
   var demo = { title: "dolphin sanctuary", src: "about:blank", cover: "demo/dolphin-sanctuary.jpg" };
-  var player = DCPlayer.mount(document.getElementById("player"), { assets: "assets/", version: "11",
+  var player = DCPlayer.mount(document.getElementById("player"), { assets: "assets/", version: "12",
     tracks: [{ title: "boot.FPD", src: "demo/boot.mp3" }, demo] });
   // The track is unscrambled by a service worker (sw.js), which serves it at a normal address:
   // some hosts (sourcehut pages) only allow audio from real addresses. Without service workers,
