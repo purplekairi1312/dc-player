@@ -138,7 +138,7 @@ scipy.
 
 Current Firefox, Chrome, Safari, and browsers based on them. It needs WebGL 2.
 
-## License and Sega
+## License
 
 - Code: GPL-3.0-or-later, © 2026 purplekairi1312. See `LICENSE`. `extract/flycast-dc-player.patch` changes Flycast, so it's under Flycast's licence, GPL-2.0.
 - The console's scene, textures and startup sound: © SEGA. They are not in this repository and not covered by its licence. The extractor makes them from a BIOS dumped from your own console; this project doesn't help get a BIOS any other way. The pictures in `docs/` and the demo page (the `gh-pages` branch) show them.
