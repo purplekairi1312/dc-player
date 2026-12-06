@@ -79,7 +79,7 @@ The player fills the width of its element and keeps the console's 4:3 screen.
 | `seek` | `false` | the time bar |
 | `trackList` | `false` | BACK opens the track list |
 | `repeatLit` | `false` | the repeat button stays lit while repeat is on |
-| `fullscreen` | `false` | A fullscreen button in the screen's corner (double-click and F work too) |
+| `fullscreen` | `false` | A fullscreen button in the screen's corner (double-click and F work too). On a wide screen the scene is drawn wider, up to 21:9, with the controls in the middle |
 | `crt` | `""` | CRT filter: `"ntsc"`, `"ntsc-j"` or `"pal"` |
 | `onBack` | `null` | Something else for BACK to do (on the console it goes back to the main menu) |
 | `onChange` | `null` | Called with `(index, track)` when the track changes |
