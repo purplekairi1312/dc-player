@@ -31,10 +31,11 @@ Off by default:
 - A time bar under the buttons (`seek: true`)
 - A track list, opened with BACK (`trackList: true`)
 - The repeat button staying lit while repeat is on (`repeatLit: true`)
-- A CRT TV picture (`crt: "ntsc"`, `"ntsc-j"` or `"pal"`):
-  - the composite signal: encoded at four times the colour subcarrier and decoded as a TV does it, so colours bleed and NTSC's dots crawl; PAL decodes with a delay line
-  - the tube: 480i fields with beams that widen on bright parts, a slot mask, glow and a curved glass
-  - NTSC-J has the 9300 K white of Japanese TVs; PAL runs at 50 Hz like a PAL Dreamcast
+- The picture on a TV of the Dreamcast's time and region, with the cable most people used there (`crt`):
+  - `"ntsc"`: Sony KV-27S42 (US, 1999-2001), composite: a curved Trinitron with an aperture grille and its two damper wires, and a 2-line comb filter, so colour edges get hanging dots
+  - `"ntsc-j"`: Sony KV-21SP1 (Japan, 1998), composite: a Trinitron with the 9300 K + 27 MPCD white of Japanese TVs, decoded with a notch filter, so dots crawl
+  - `"pal"`: Philips 28PT5105 (Europe, 1999), RGB SCART: a Black Line S slot mask, no composite artefacts, and 50 Hz like a PAL Dreamcast
+  - Values from the models' documents and the broadcast standards are used as they are; where no document gives one (mask pitch, beam width, glow), it's an estimate, marked so in the code
 
 The time bar and track list use the Settings screen's rows. Their text and the track name are in the BIOS's own font.
 
@@ -79,7 +80,7 @@ The player fills the width of its element and keeps the console's 4:3 screen.
 | `seek` | `false` | the time bar |
 | `trackList` | `false` | BACK opens the track list |
 | `repeatLit` | `false` | the repeat button stays lit while repeat is on |
-| `crt` | `""` | The picture as a TV shows it: `"ntsc"`, `"ntsc-j"` or `"pal"` |
+| `crt` | `""` | The picture on a TV of the time: `"ntsc"` (Sony KV-27S42), `"ntsc-j"` (Sony KV-21SP1) or `"pal"` (Philips 28PT5105) |
 | `onBack` | `null` | Something else for BACK to do (on the console it goes back to the main menu) |
 | `onChange` | `null` | Called with `(index, track)` when the track changes |
 | `version` | `""` | Added to the scene's addresses, so a new one loads fresh |

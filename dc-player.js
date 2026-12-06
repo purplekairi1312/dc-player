@@ -16,7 +16,7 @@
 //     seek: true,                     // a time bar under the screen: see and change the position
 //     trackList: true,                // BACK opens a list of the tracks over the screen
 //     repeatLit: true,                // the repeat button stays lit while repeat is on
-//     crt: "ntsc",                    // the picture as a TV shows it: "ntsc", "ntsc-j" or "pal"
+//     crt: "ntsc",                    // a TV of the time: "ntsc" (Sony KV-27S42), "ntsc-j" (Sony KV-21SP1), "pal" (Philips 28PT5105)
 //     onBack: function () {}          // or: your own thing for BACK to do
 //   });
 //   player.load(2); player.play(); player.pause(); player.stop();
@@ -422,17 +422,35 @@ void main() {
   }
 
   // ======================================================================
-  // CRT (an extra): the picture as a TV shows it. The console's 640x480 frame
-  // is encoded to a composite signal sampled at 4x the colour subcarrier, then
-  // decoded the way a TV does (luma and chroma filters, PAL's delay line), and
-  // drawn as a tube: 480i fields with Gaussian beams, phosphor persistence, a
-  // slot mask, glow, curvature and the tube's gamma.
-  //   "ntsc":   YIQ on 3.579545 MHz, 754 samples a line; the phase flips every
-  //             line and every frame (dot crawl). D65 white.
-  //   "ntsc-j": the same signal; Japanese sets' 9300 K white.
-  //   "pal":    YUV on 4.43361875 MHz, 922 samples a line, V switching every
-  //             line, decoded with a delay line. 50 Hz.
+  // CRT (an extra): the picture on a TV of the Dreamcast's time and region,
+  // with the cable most people used there. Each value is marked (spec) when it
+  // comes from the model's documentation or a broadcast standard, and
+  // (estimate) where no document gives it.
+  //
+  //   "ntsc":   Sony KV-27S42, 27" curved Trinitron, sold 1999-2001 (US).
+  //             Composite cable. 2-line digital comb filter (spec: CXD2073S,
+  //             as in its sister KV-27V42). D65 white (spec: US broadcast).
+  //   "ntsc-j": Sony KV-21SP1, 21" Trinitron, made 1998 (Japan). Composite
+  //             cable (the AV cable the Dreamcast came with). Notch-filter
+  //             decoding (estimate: no document found). 9300 K + 27 MPCD white
+  //             (spec: Japanese broadcast).
+  //   "pal":    Philips 28PT5105, 28" Black Line S tube with an Invar slot
+  //             mask, released May 1999 (spec). RGB SCART, which most PAL
+  //             Dreamcasts used: no colour encoding at all. D65 white (spec:
+  //             EBU). 50 Hz, like a PAL Dreamcast.
+  //
+  // The signal (composite): the 640x480 frame is encoded at 4x the colour
+  // subcarrier (NTSC 3.579545 MHz, 754 samples a line) with the subcarrier
+  // flipping 180 degrees every scanline of a field and every frame (spec),
+  // then decoded as the set does it. The tube: 480i fields drawn as Gaussian
+  // beams (width: estimate), phosphor persistence (estimate), the mask by its
+  // real geometry (pitch: estimate) and a Trinitron's two damper wires (spec).
   // ======================================================================
+  const TV = {
+    "ntsc":   { cable: "composite", decoder: "comb2", white: [1.0, 1.0, 1.0], mask: "grille", triads: 720, wires: 2, curve: [0.0, 0.045], rate: 60 },
+    "ntsc-j": { cable: "composite", decoder: "notch", white: [0.6302, 0.7531, 1.0], mask: "grille", triads: 640, wires: 2, curve: [0.0, 0.05], rate: 60 },
+    "pal":    { cable: "rgb", decoder: "", white: [1.0, 1.0, 1.0], mask: "slot", triads: 680, wires: 0, curve: [0.02, 0.02], rate: 50 }
+  };
   function createCRT(gl) {
     if (!gl.getExtension("EXT_color_buffer_float")) return null;
     gl.getExtension("OES_texture_float_linear");
@@ -441,15 +459,13 @@ void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Positio
     const HEAD = `#version 300 es
 precision highp float;
 const float PI = 3.14159265;
-uniform int pal; uniform float frame, W;
+uniform float frame, W;
 out vec4 o;
-// the subcarrier's phase at sample n of frame line l (0 = top), in radians
-float phase(float n, float l) {
-  if (pal == 1) return PI * 0.5 * n + l * PI * 1.5 + frame * PI * 0.5;
-  return PI * 0.5 * n + PI * (l + frame) + 0.576;      // 0.576 rad = 33 degrees: the I axis
-}
-// a windowed-sinc low-pass tap: cutoff f (in samples), at offset k, half length R
-float lp(float k, float f, float R) {
+// the NTSC subcarrier's phase at sample n of frame line l (0 = top). In 480i the next scanline of
+// the same field is two frame lines down: 227.5 cycles a line flip it 180 degrees per field line,
+// and an odd number of half cycles a frame flips it every frame. 33 degrees: the I axis.
+float phase(float n, float l) { return PI * 0.5 * n + PI * (floor(l / 2.0) + frame) + 0.576; }
+float lp(float k, float f, float R) {          // a windowed-sinc low-pass tap, cutoff f (in samples)
   float x = 2.0 * PI * f * k;
   float s = k == 0.0 ? 2.0 * f : sin(x) / (PI * k);
   return s * (0.5 + 0.5 * cos(PI * k / (R + 1.0)));
@@ -460,33 +476,37 @@ uniform sampler2D src;
 void main() {
   float n = floor(gl_FragCoord.x), y = gl_FragCoord.y, l = 479.0 - floor(y);
   vec3 c = texture(src, vec2((n + 0.5) / W, y / 480.0)).rgb;
-  float Y = dot(c, vec3(0.299, 0.587, 0.114)), p = phase(n, l), s;
-  if (pal == 1) {
-    float U = 0.492 * (c.b - Y), V = 0.877 * (c.r - Y);
-    float sw = mod(l, 2.0) < 1.0 ? 1.0 : -1.0;            // V switches every line
-    s = Y + U * sin(p) + sw * V * cos(p);
-  } else {
-    float I = dot(c, vec3(0.596, -0.274, -0.322)), Q = dot(c, vec3(0.211, -0.523, 0.312));
-    s = Y + I * cos(p) + Q * sin(p);
-  }
-  o = vec4(s, 0.0, 0.0, 1.0);
+  float Y = dot(c, vec3(0.299, 0.587, 0.114)), p = phase(n, l);
+  float I = dot(c, vec3(0.596, -0.274, -0.322)), Q = dot(c, vec3(0.211, -0.523, 0.312));
+  o = vec4(Y + I * cos(p) + Q * sin(p), 0.0, 0.0, 1.0);
 }`;
     const DEC1 = HEAD + `
-uniform sampler2D sig;
-void main() {                     // luma: a low-pass around 3 MHz (a notch TV, so some dot crawl gets through)
+uniform sampler2D sig; uniform int comb;
+void main() {                     // separating brightness (luma) from colour (chroma)
   ivec2 p = ivec2(gl_FragCoord.xy);
-  float f = pal == 1 ? 3.5 / 17.734 : 3.0 / 14.318, R = 12.0, Y = 0.0, sum = 0.0;
+  float s = texelFetch(sig, p, 0).r, Y;
+  if (comb == 1) {
+    // a 2-line comb: the field's line above has the subcarrier flipped, so adding the two lines
+    // cancels the colour and subtracting them cancels the brightness (frame line l - 2 = row + 2)
+    float up = p.y + 2 < 480 ? texelFetch(sig, ivec2(p.x, p.y + 2), 0).r : s;
+    Y = 0.5 * (s + up);
+    o = vec4(Y, 0.5 * (s - up), 0.0, 1.0);
+    return;
+  }
+  // a notch: luma low-passed under the 3.58 MHz subcarrier (some of the colour gets through: dot crawl)
+  float f = 3.0 / 14.318, R = 12.0, sum = 0.0; Y = 0.0;
   for (float k = -R; k <= R; k++) {
     float h = lp(k, f, R); sum += h;
     Y += h * texelFetch(sig, ivec2(clamp(float(p.x) + k, 0.0, W - 1.0), p.y), 0).r;
   }
   Y /= sum;
-  o = vec4(Y, texelFetch(sig, p, 0).r - Y, 0.0, 1.0);    // luma, and what is left: the chroma
+  o = vec4(Y, s - Y, 0.0, 1.0);
 }`;
     const DEC2 = HEAD + `
 uniform sampler2D yc;
-vec2 demod(int row, float l, float f1, float f2) {      // the two colour signals of one line
-  float n0 = floor(gl_FragCoord.x), R = 28.0;
+void main() {                     // the colour: demodulated with the I (1.3 MHz) and Q (0.5 MHz) bandwidths
+  int row = int(gl_FragCoord.y); float l = 479.0 - float(row), n0 = floor(gl_FragCoord.x), R = 28.0;
+  float f1 = 1.3 / 14.318, f2 = 0.5 / 14.318;
   vec2 a = vec2(0.0), s = vec2(0.0);
   for (float k = -R; k <= R; k++) {
     float n = clamp(n0 + k, 0.0, W - 1.0);
@@ -494,77 +514,71 @@ vec2 demod(int row, float l, float f1, float f2) {      // the two colour signal
     vec2 h = vec2(lp(k, f1, R), lp(k, f2, R)); s += h;
     a += h * c * vec2(cos(p), sin(p)) * 2.0;
   }
-  return a / s;
-}
-void main() {
-  int row = int(gl_FragCoord.y); float l = 479.0 - float(row);
+  vec2 iq = a / s;
   float Y = texelFetch(yc, ivec2(gl_FragCoord.xy), 0).r;
-  vec3 rgb;
-  if (pal == 1) {
-    float f = 1.3 / 17.734;
-    vec2 a = demod(row, l, f, f);
-    float sw = mod(l, 2.0) < 1.0 ? 1.0 : -1.0;
-    vec2 uv = vec2(a.y, a.x * sw);
-    if (row + 2 < 480) {                                 // the delay line: the line before in the same field
-      vec2 b = demod(row + 2, l - 2.0, f, f);
-      float sb = mod(l - 2.0, 2.0) < 1.0 ? 1.0 : -1.0;
-      uv = 0.5 * (uv + vec2(b.y, b.x * sb));
-    }
-    rgb = vec3(Y + 1.140 * uv.y, Y - 0.395 * uv.x - 0.581 * uv.y, Y + 2.032 * uv.x);
-  } else {
-    vec2 iq = demod(row, l, 1.3 / 14.318, 0.5 / 14.318);
-    rgb = vec3(Y + 0.956 * iq.x + 0.621 * iq.y, Y - 0.272 * iq.x - 0.647 * iq.y, Y - 1.106 * iq.x + 1.703 * iq.y);
-  }
+  vec3 rgb = vec3(Y + 0.956 * iq.x + 0.621 * iq.y, Y - 0.272 * iq.x - 0.647 * iq.y, Y - 1.106 * iq.x + 1.703 * iq.y);
   o = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 }`;
+    const RGB = HEAD + `
+uniform sampler2D src;
+void main() { o = vec4(texture(src, gl_FragCoord.xy / vec2(W, 480.0)).rgb, 1.0); }   // RGB SCART: the picture as sent`;
     const TUBE = HEAD + `
-uniform sampler2D pic; uniform vec2 size; uniform int field, jp;
-vec3 lin(vec3 c) { return pow(c, vec3(2.4)); }          // the tube's gamma
-// one field's beams near frame line yl: the two closest lines of that field
-vec3 beams(float u, float yl, float fld) {
+uniform sampler2D pic; uniform vec2 size, curve; uniform int field, slot, wires; uniform float triads; uniform vec3 white;
+vec3 lin(vec3 c) { return pow(c, vec3(2.4)); }          // the tube's gamma (spec: about 2.4)
+vec3 beams(float u, float yl, float fld) {              // one field's two nearest scanlines at frame line yl
   float base = floor((yl - fld) / 2.0) * 2.0 + fld;
   vec3 acc = vec3(0.0);
   for (int i = 0; i < 2; i++) {
     float L = base + 2.0 * float(i);
     if (L < 0.0 || L > 479.0) continue;
     vec3 c = lin(texture(pic, vec2(u, (479.0 - L + 0.5) / 480.0)).rgb);
-    float b = dot(c, vec3(0.3, 0.6, 0.1));
-    float sig = mix(0.30, 0.50, sqrt(b));               // brighter beams are wider
+    float sig = mix(0.30, 0.50, sqrt(dot(c, vec3(0.3, 0.6, 0.1))));   // brighter beams are wider (estimate)
     float d = (yl - L) / 2.0;
     acc += c * exp(-0.5 * d * d / (sig * sig)) / (sig * 2.5066);
   }
   return acc;
 }
+// how much of [a, b] a periodic stripe covers: width w starting at s in each period of 1
+float cover(float a, float b, float s, float w) {
+  float A = a - s, B = b - s;
+  float FA = floor(A) * w + clamp(fract(A), 0.0, w), FB = floor(B) * w + clamp(fract(B), 0.0, w);
+  return (FB - FA) / (b - a);
+}
 void main() {
-  vec2 p = gl_FragCoord.xy / size;                      // 0..1, y up
+  vec2 p = gl_FragCoord.xy / size;
   vec2 c = p * 2.0 - 1.0;
-  c *= 1.0 + 0.035 * c.yx * c.yx;                       // the glass's curve
-  c *= 0.97;                                            // a little overscan, as TVs had
+  c.x *= 1.0 + curve.x * c.y * c.y;                     // the glass: a Trinitron is curved left to right only,
+  c.y *= 1.0 + curve.y * c.x * c.x;                     // so its top and bottom bow and its sides stay straight
+  c *= 0.95;                                            // overscan: a TV hides the picture's edges (estimate: 5%)
   if (abs(c.x) > 1.0 || abs(c.y) > 1.0) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
   vec2 t = c * 0.5 + 0.5;
-  float yl = (1.0 - t.y) * 480.0 - 0.5;
-  float f = float(field);
-  vec3 col = beams(t.x, yl, f) + 0.35 * beams(t.x, yl, 1.0 - f);   // this field, and the last one fading
-  col /= 1.35;
-  col += 0.05 * lin(textureLod(pic, t, 3.0).rgb);       // glow in the glass
-  // slot mask: red, green and blue stripes, every other column of slots shifted
-  vec2 q = gl_FragCoord.xy;
-  float strength = size.y >= 700.0 ? 0.35 : 0.15;
-  vec3 m = vec3(1.0 - strength);
-  int k = int(mod(q.x, 3.0));
-  m[k] = 1.0;
-  float slot = mod(q.y + (mod(floor(q.x / 3.0), 2.0) * 2.0), 4.0) < 1.0 ? 1.0 - strength : 1.0;
-  col *= m * slot * (1.0 + strength);
-  if (jp == 1) col *= vec3(0.88, 0.96, 1.10);           // 9300 K
-  float e = 1.0 - 0.18 * pow(dot(c, c) / 2.0, 1.5);     // the corners a little darker
-  o = vec4(pow(clamp(col * e, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+  float yl = (1.0 - t.y) * 480.0 - 0.5, f = float(field);
+  vec3 col = (beams(t.x, yl, f) + 0.35 * beams(t.x, yl, 1.0 - f)) / 1.35;   // this field, the last one fading (estimate)
+  col += 0.04 * lin(textureLod(pic, t, 3.0).rgb);       // light scattered in the glass (estimate)
+  // the mask by its geometry, averaged over each screen pixel (so it stays right at any size)
+  float px = triads / size.x;                            // one screen pixel, in triads
+  float a = gl_FragCoord.x * px, b = a + px, w = 0.26;   // phosphor stripes: 26% of a triad each, the rest black (estimate)
+  vec3 m = vec3(cover(a, b, 0.04, w), cover(a, b, 0.37, w), cover(a, b, 0.70, w)) / w;
+  if (slot == 1) {                                       // a slot mask: slots in columns, every other column shifted half a slot
+    float rows = triads * 0.75 / 1.5, py = rows / size.y;  // slot pitch: 1.5 triads tall (estimate)
+    float y0 = gl_FragCoord.y * py + 0.5 * mod(floor(a), 2.0);
+    m *= cover(y0, y0 + py, 0.0, 0.85) / 0.85;           // 15% bridge between slots (estimate)
+  }
+  float full = clamp((1.0 / px - 3.0) / 2.0, 0.0, 1.0);  // under 3 pixels a triad the mask can't be drawn: its average instead
+  col *= mix(vec3(1.0), m, full) * mix(1.0, 0.82, full);
+  if (wires > 0) {                                       // a Trinitron's damper wires, at a third and two thirds of the height
+    float h = 1.0 / size.y, ww = 0.0012;
+    for (int i = 1; i <= 2; i++) { float y = float(i) / 3.0; col *= 1.0 - 0.3 * clamp(1.0 - abs(t.y - y) / max(ww, h), 0.0, 1.0); }   // a faint shadow (estimate)
+  }
+  col *= white;                                          // the set's white point
+  o = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`;
     const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x);
       if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
     const vs = sh(gl.VERTEX_SHADER, FULL);
     const program = fs => { const p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
       if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return p; };
-    const P = { enc: program(ENC), dec1: program(DEC1), dec2: program(DEC2), tube: program(TUBE) };
+    const P = { enc: program(ENC), dec1: program(DEC1), dec2: program(DEC2), rgb: program(RGB), tube: program(TUBE) };
     const vao = gl.createVertexArray();
     const target = (w, h, fmt, ifmt, type, mip) => {
       const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -576,18 +590,11 @@ void main() {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
       return { tex, fb, w, h };
     };
-    // the console's frame (with a depth buffer for the scene)
     const scene = target(640, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE);
     const depth = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
     gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, 640, 480);
     gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fb); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-    const sets = {};
-    function chain(pal) {          // the signal's buffers, one set per system (754 or 922 samples a line)
-      const W = pal ? 922 : 754;
-      if (!sets[W]) sets[W] = { W, sig: target(W, 480, gl.RED, gl.R32F, gl.FLOAT), yc: target(W, 480, gl.RG, gl.RG32F, gl.FLOAT),
-                                pic: target(W, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE, true) };
-      return sets[W];
-    }
+    let comp = null, rgb = null;
     function pass(p, out, inputs, set) {
       gl.useProgram(p);
       gl.bindFramebuffer(gl.FRAMEBUFFER, out ? out.fb : null);
@@ -597,19 +604,38 @@ void main() {
     }
     return {
       target: scene.fb,
+      rate: mode => (TV[mode] || TV.ntsc).rate,
       // draw the TV picture of the console's frame onto the page's canvas
       render(mode, frame, w, h) {
-        const pal = mode === "pal" ? 1 : 0, c = chain(pal);
+        const tv = TV[mode] || TV.ntsc;
         gl.bindVertexArray(vao);
         gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(false);
-        const common = u => { gl.uniform1i(u("pal"), pal); gl.uniform1f(u("frame"), frame % 4); gl.uniform1f(u("W"), c.W); };
-        gl.viewport(0, 0, c.W, 480);
-        pass(P.enc, c.sig, [["src", scene.tex]], common);
-        pass(P.dec1, c.yc, [["sig", c.sig.tex]], common);
-        pass(P.dec2, c.pic, [["yc", c.yc.tex]], common);
-        gl.bindTexture(gl.TEXTURE_2D, c.pic.tex); gl.generateMipmap(gl.TEXTURE_2D);
+        let pic, W;
+        if (tv.cable === "rgb") {
+          W = 640; rgb = rgb || target(640, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE, true);
+          const common = u => { gl.uniform1f(u("frame"), frame % 2); gl.uniform1f(u("W"), W); };
+          gl.viewport(0, 0, W, 480);
+          pass(P.rgb, rgb, [["src", scene.tex]], common);
+          pic = rgb;
+        } else {
+          W = 754;
+          comp = comp || { sig: target(W, 480, gl.RED, gl.R32F, gl.FLOAT), yc: target(W, 480, gl.RG, gl.RG32F, gl.FLOAT),
+                           pic: target(W, 480, gl.RGBA, gl.RGBA8, gl.UNSIGNED_BYTE, true) };
+          const common = u => { gl.uniform1f(u("frame"), frame % 2); gl.uniform1f(u("W"), W); };
+          gl.viewport(0, 0, W, 480);
+          pass(P.enc, comp.sig, [["src", scene.tex]], common);
+          pass(P.dec1, comp.yc, [["sig", comp.sig.tex]], u => { common(u); gl.uniform1i(u("comb"), tv.decoder === "comb2" ? 1 : 0); });
+          pass(P.dec2, comp.pic, [["yc", comp.yc.tex]], common);
+          pic = comp.pic;
+        }
+        gl.bindTexture(gl.TEXTURE_2D, pic.tex); gl.generateMipmap(gl.TEXTURE_2D);
         gl.viewport(0, 0, w, h);
-        pass(P.tube, null, [["pic", c.pic.tex]], u => { common(u); gl.uniform2f(u("size"), w, h); gl.uniform1i(u("field"), frame % 2); gl.uniform1i(u("jp"), mode === "ntsc-j" ? 1 : 0); });
+        pass(P.tube, null, [["pic", pic.tex]], u => {
+          gl.uniform1f(u("frame"), frame % 2); gl.uniform1f(u("W"), W);
+          gl.uniform2f(u("size"), w, h); gl.uniform2f(u("curve"), tv.curve[0], tv.curve[1]);
+          gl.uniform1i(u("field"), frame % 2); gl.uniform1i(u("slot"), tv.mask === "slot" ? 1 : 0);
+          gl.uniform1i(u("wires"), tv.wires); gl.uniform1f(u("triads"), tv.triads); gl.uniform3fv(u("white"), tv.white);
+        });
         gl.activeTexture(gl.TEXTURE0);
       }
     };
@@ -763,7 +789,7 @@ void main() {
     function run() {
       let t0 = performance.now(), done = 0, rate = 60;
       const tick = () => {
-        const r = tvMode() === "pal" ? 50 : 60;
+        const r = tvMode() && crt ? crt.rate(tvMode()) : 60;
         if (r !== rate) { rate = r; t0 = performance.now() - done * 1000 / rate; }
         const want = Math.floor((performance.now() - t0) * rate / 1000);
         if (isStill()) { t0 = performance.now() - done * 1000 / rate; }
