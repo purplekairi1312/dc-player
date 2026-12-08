@@ -939,6 +939,26 @@ void main() {
       listTop = Math.max(0, Math.min(tracks.length - SHOWN, listTop + (e.deltaY > 0 ? 1 : -1)));
       placeRows(); e.preventDefault();
     }, { passive: false });
+    // a finger (or a pen) drags the list up and down, a row at a time; a tap still picks a track
+    let drag = null;
+    list.style.touchAction = "none";   // the page doesn't scroll while the finger is on the list
+    list.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" || tracks.length <= SHOWN) return;
+      drag = { y: e.clientY, top: listTop, moved: false, id: e.pointerId };
+    });
+    list.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const row = PITCH * (stage.getBoundingClientRect().width / 640);   // one row, in screen pixels
+      const rows = Math.round((drag.y - e.clientY) / row);
+      if (rows) drag.moved = true;
+      const t = Math.max(0, Math.min(tracks.length - SHOWN, drag.top + rows));
+      if (t !== listTop) { listTop = t; placeRows(); }
+    });
+    const endDrag = (e) => { if (drag && e.pointerId === drag.id) { const m = drag.moved; drag = null; if (m) list.dataset.dragged = "1"; } };
+    list.addEventListener("pointerup", endDrag);
+    list.addEventListener("pointercancel", endDrag);
+    // a drag that moved the list isn't also a tap on the row under the finger
+    list.addEventListener("click", (e) => { if (list.dataset.dragged) { delete list.dataset.dragged; e.stopPropagation(); e.preventDefault(); } }, true);
 
     function fit() {
       // in fullscreen the player fits the screen both ways, centred; on the page, its width
