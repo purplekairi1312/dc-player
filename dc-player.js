@@ -809,15 +809,23 @@ void main() {
     // ---- the scene, once its data is in
     let scene = null;
     const isStill = () => root.classList.contains("still") || matchMedia("(prefers-reduced-motion: reduce)").matches;
-    fetch(A + "scene.json" + V).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(data => {
+    // a browser without WebGL 2 (Tor Browser turns it off) can't draw the scene: say so, and don't
+    // download it at all; "make it from your BIOS" is only for a scene that really isn't there
+    const cantShow = () => { note.textContent = "This browser can't show the CD player."; note.hidden = false; };
+    const missing = new Error("no scene.json");
+    let gl2 = false;
+    try { gl2 = !!document.createElement("canvas").getContext("webgl2"); } catch (e) { gl2 = false; }
+    if (!gl2) cantShow();
+    else fetch(A + "scene.json" + V).then(r => { if (r.status === 404) throw missing; if (!r.ok) throw new Error(r.status); return r.json(); }).then(data => {
       scene = createScene(canvas, data, hash => A + "tex/" + hash + ".png" + V);
-      if (!scene) { note.textContent = "This browser has no WebGL 2."; note.hidden = false; return; }
+      if (!scene) { cantShow(); return; }
       scene.setMode(mode === "paused" ? "playing" : mode, true);
       if (mode === "paused") scene.setMode("paused", true);
       showDisc();
       fit();   // the camera's width, in case fullscreen is already on
       run();
-    }).catch(() => {
+    }).catch(e => {
+      if (e !== missing) return cantShow();
       note.textContent = "The scene isn't here yet: make it from your BIOS with extract/ (see the README).";
       note.hidden = false;
     });
