@@ -9,7 +9,7 @@ scene, read from the BIOS: its models, textures and motion. It's for
 preservation: to keep the player as it was, usable outside the console. You
 can also use it to play your own music on your site.
 
-**[Live demo](https://purplekairi1312.github.io/dc-player/)**
+**[Live demo](https://git.softnoise.space/dc-player/site/)**
 
 | dc-player, as on the console | dc-player, with every extra on |
 | --- | --- |
@@ -43,7 +43,7 @@ The time bar and track list use the Settings screen's rows. Their text and the t
 1. Copy `dc-player.js` and `dc-player.css` into your site.
 2. Make the scene into `assets/` (see [The scene](#the-scene)).
 
-Or use **Download (zip)** on the [demo page](https://purplekairi1312.github.io/dc-player/). It has
+Or use **Download (zip)** on the [demo page](https://git.softnoise.space/dc-player/site/). It has
 both files, the extractor, and an example page with the settings you picked there.
 
 ## Usage
